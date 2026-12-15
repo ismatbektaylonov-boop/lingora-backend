@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
@@ -12,6 +13,7 @@ describe('Lingora API (e2e)', () => {
   const adminOrigin = 'https://admin.example.test';
   const command = vi.fn().mockResolvedValue({ ok: 1 });
   const connection = {
+    models: { User: {}, Session: {} },
     asPromise: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
     readyState: STATES.connected,
@@ -24,6 +26,7 @@ describe('Lingora API (e2e)', () => {
     vi.stubEnv('PORT', '4000');
     vi.stubEnv('CORS_ALLOWED_ORIGINS', `${frontendOrigin},${adminOrigin}`);
     vi.stubEnv('SWAGGER_ENABLED', 'true');
+    vi.stubEnv('JWT_ACCESS_SECRET', randomBytes(32).toString('hex'));
 
     const { AppModule } = await import('../src/app.module.js');
     connection.asPromise.mockResolvedValue(connection);
@@ -94,7 +97,8 @@ describe('Lingora API (e2e)', () => {
         .set('Origin', origin)
         .set('Access-Control-Request-Method', 'GET')
         .expect(204)
-        .expect('Access-Control-Allow-Origin', origin);
+        .expect('Access-Control-Allow-Origin', origin)
+        .expect('Access-Control-Allow-Credentials', 'true');
     },
   );
 
@@ -105,6 +109,9 @@ describe('Lingora API (e2e)', () => {
       .expect(200);
 
     expect(response.headers).not.toHaveProperty('access-control-allow-origin');
+    expect(response.headers).not.toHaveProperty(
+      'access-control-allow-credentials',
+    );
   });
 
   it('serves Swagger outside the API prefix with both health routes documented', async () => {
@@ -117,6 +124,37 @@ describe('Lingora API (e2e)', () => {
         '/api/v1/health': { get: { responses: { '200': expect.any(Object) } } },
         '/api/v1/health/ready': {
           get: { responses: { '503': expect.any(Object) } },
+        },
+      },
+    });
+  });
+  it('documents auth DTOs, cookie and Bearer authentication, and admin routes', async () => {
+    const response = await api().get('/api/docs-json').expect(200);
+
+    expect(response.body).toMatchObject({
+      components: {
+        securitySchemes: {
+          bearer: { scheme: 'bearer' },
+          lingora_refresh: { in: 'cookie', name: 'lingora_refresh' },
+        },
+        schemas: {
+          RegisterDto: {
+            properties: {
+              name: { type: 'string' },
+              email: { format: 'email' },
+              password: { writeOnly: true },
+            },
+          },
+        },
+      },
+      paths: {
+        '/api/v1/auth/register': { post: { requestBody: expect.any(Object) } },
+        '/api/v1/auth/refresh': {
+          post: { security: [{ lingora_refresh: [] }] },
+        },
+        '/api/v1/users/me': { get: { security: [{ bearer: [] }] } },
+        '/api/v1/admin/users/{id}/status': {
+          patch: { security: [{ bearer: [] }] },
         },
       },
     });

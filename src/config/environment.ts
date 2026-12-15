@@ -7,12 +7,21 @@ export interface Configuration {
     corsOrigins: string[];
     swaggerEnabled: boolean;
   };
+  auth: {
+    accessSecret: string;
+    accessTtlSeconds: number;
+    issuer: string;
+    audience: string;
+    refreshTtlMs: number;
+  };
   database: {
     uri: string;
     options: {
       dbName: string;
       serverSelectionTimeoutMS: number;
       bufferCommands: boolean;
+      readPreference: 'primary';
+      writeConcern: { w: 'majority' };
     };
   };
 }
@@ -41,6 +50,57 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): Configuration {
     throw new Error('SWAGGER_ENABLED must be true or false.');
   }
 
+  const database = validateDatabaseEnvironment(env);
+  const accessSecret = env.JWT_ACCESS_SECRET;
+  if (
+    !accessSecret ||
+    /\s/.test(accessSecret) ||
+    Buffer.byteLength(accessSecret) < 32
+  ) {
+    throw new Error(
+      'JWT_ACCESS_SECRET must contain at least 32 bytes without whitespace.',
+    );
+  }
+
+  return {
+    NODE_ENV: nodeEnv,
+    app: {
+      port,
+      corsOrigins: parseCorsOrigins(env.CORS_ALLOWED_ORIGINS, isProduction),
+      swaggerEnabled:
+        swagger === undefined ? !isProduction : swagger === 'true',
+    },
+    auth: {
+      accessSecret,
+      accessTtlSeconds: positiveInteger(
+        'JWT_ACCESS_TTL_SECONDS',
+        env.JWT_ACCESS_TTL_SECONDS,
+        900,
+        86400,
+      ),
+      issuer: tokenIdentifier(
+        'JWT_ISSUER',
+        env.JWT_ISSUER ?? 'lingora-backend',
+      ),
+      audience: tokenIdentifier(
+        'JWT_AUDIENCE',
+        env.JWT_AUDIENCE ?? 'lingora-client',
+      ),
+      refreshTtlMs:
+        positiveInteger(
+          'REFRESH_TOKEN_TTL_DAYS',
+          env.REFRESH_TOKEN_TTL_DAYS,
+          7,
+          365,
+        ) * 86400000,
+    },
+    database,
+  };
+}
+
+export function validateDatabaseEnvironment(
+  env: NodeJS.ProcessEnv,
+): Configuration['database'] {
   const uri = env.MONGODB_URI?.trim();
   if (!uri) {
     throw new Error('MONGODB_URI is required.');
@@ -53,22 +113,36 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): Configuration {
   }
 
   return {
-    NODE_ENV: nodeEnv,
-    app: {
-      port,
-      corsOrigins: parseCorsOrigins(env.CORS_ALLOWED_ORIGINS, isProduction),
-      swaggerEnabled:
-        swagger === undefined ? !isProduction : swagger === 'true',
-    },
-    database: {
-      uri,
-      options: {
-        dbName: 'Lingora',
-        serverSelectionTimeoutMS: 5000,
-        bufferCommands: false,
-      },
+    uri,
+    options: {
+      dbName: 'Lingora',
+      serverSelectionTimeoutMS: 5000,
+      bufferCommands: false,
+      readPreference: 'primary',
+      writeConcern: { w: 'majority' },
     },
   };
+}
+
+function positiveInteger(
+  name: string,
+  raw: string | undefined,
+  defaultValue: number,
+  max: number,
+): number {
+  if (raw === undefined) return defaultValue;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || value < 1 || value > max) {
+    throw new Error(`${name} must be an integer between 1 and ${max}.`);
+  }
+  return value;
+}
+
+function tokenIdentifier(name: string, value: string): string {
+  if (!value || /\s/.test(value)) {
+    throw new Error(`${name} must be nonempty and contain no whitespace.`);
+  }
+  return value;
 }
 
 function parseCorsOrigins(value: string | undefined, isProduction: boolean) {
