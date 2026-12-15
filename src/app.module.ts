@@ -5,7 +5,11 @@ import { validateEnvironment } from './config/environment.js';
 import { DatabaseExceptionFilter } from './database/database-exception.filter.js';
 import { AdminModule } from './modules/admin/admin.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { CategoriesModule } from './modules/categories/categories.module.js';
+import { DialoguesModule } from './modules/dialogues/dialogues.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { LanguagesModule } from './modules/languages/languages.module.js';
+import { ScenesModule } from './modules/scenes/scenes.module.js';
 
 @Module({
   imports: [
@@ -17,6 +21,10 @@ import { HealthModule } from './modules/health/health.module.js';
     HealthModule,
     AuthModule,
     AdminModule,
+    LanguagesModule,
+    CategoriesModule,
+    ScenesModule,
+    DialoguesModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: DatabaseExceptionFilter }],
 })

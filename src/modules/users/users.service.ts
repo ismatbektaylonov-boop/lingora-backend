@@ -6,7 +6,8 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { mongo, type Model } from 'mongoose';
+import type { Model } from 'mongoose';
+import { isDuplicateKey } from '../../database/duplicate-key.js';
 import { ensureIndexes } from '../../database/ensure-indexes.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { UserProfileDto } from './dto/user-profile.dto.js';
@@ -15,10 +16,6 @@ import { USER_MODEL, UserRole, UserStatus, type User } from './user.schema.js';
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
-}
-
-export function isDuplicateKey(error: unknown): boolean {
-  return error instanceof mongo.MongoServerError && error.code === 11000;
 }
 
 @Injectable()

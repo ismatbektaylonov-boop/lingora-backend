@@ -13,7 +13,14 @@ describe('Lingora API (e2e)', () => {
   const adminOrigin = 'https://admin.example.test';
   const command = vi.fn().mockResolvedValue({ ok: 1 });
   const connection = {
-    models: { User: {}, Session: {} },
+    models: {
+      User: {},
+      Session: {},
+      Language: {},
+      Category: {},
+      Scene: {},
+      Dialogue: {},
+    },
     asPromise: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
     readyState: STATES.connected,

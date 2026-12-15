@@ -5,6 +5,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { createConnection } from 'mongoose';
 import { validateDatabaseEnvironment } from '../config/environment.js';
+import { isDuplicateKey } from '../database/duplicate-key.js';
 import { RegisterDto } from '../modules/auth/dto/credentials.dto.js';
 import { hashPassword } from '../modules/users/password.service.js';
 import {
@@ -13,7 +14,6 @@ import {
   UserStatus,
   userSchema,
 } from '../modules/users/user.schema.js';
-import { isDuplicateKey } from '../modules/users/users.service.js';
 
 async function seedAdmin(): Promise<void> {
   if (existsSync('.env')) loadEnvFile('.env');

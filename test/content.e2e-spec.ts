@@ -1,0 +1,881 @@
+import { randomBytes } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import { getModelToken } from '@nestjs/mongoose';
+import { Test } from '@nestjs/testing';
+import { MongoMemoryReplSet } from 'mongodb-memory-server-core';
+import { mongo, Types, type Model } from 'mongoose';
+import request, { type Response, type Test as HttpTest } from 'supertest';
+import type { App } from 'supertest/types.js';
+import { configureApp } from '../src/common/configure-app.js';
+import { CSRF_HEADER } from '../src/modules/auth/auth.constants.js';
+import {
+  CATEGORY_MODEL,
+  type Category,
+} from '../src/modules/categories/category.schema.js';
+import {
+  DIALOGUE_MODEL,
+  type Dialogue,
+} from '../src/modules/dialogues/dialogue.schema.js';
+import {
+  LANGUAGE_MODEL,
+  type Language,
+} from '../src/modules/languages/language.schema.js';
+import { SCENE_MODEL, type Scene } from '../src/modules/scenes/scene.schema.js';
+import {
+  SESSION_MODEL,
+  type Session,
+} from '../src/modules/sessions/session.schema.js';
+import { hashPassword } from '../src/modules/users/password.service.js';
+import {
+  USER_MODEL,
+  UserRole,
+  UserStatus,
+  type User,
+} from '../src/modules/users/user.schema.js';
+import { seedInitialContent } from '../src/scripts/initial-content.js';
+
+const prefix = '/api/v1';
+const origin = 'http://localhost:4000';
+const password = 'test account passphrase only';
+const a1 = { code: 'A1', label: 'Beginner', sortOrder: 1 };
+const a2 = { code: 'A2', label: 'Elementary', sortOrder: 2 };
+const languageInput = {
+  code: 'en',
+  name: 'English',
+  nativeName: 'English',
+  levels: [a1, a2],
+};
+const categoryInput = { name: 'Everyday Fiction', slug: 'daily-life' };
+const video = {
+  provider: 'YOUTUBE',
+  videoId: 'Fictional01',
+  startMs: 120000,
+  endMs: 160000,
+};
+const firstLine = {
+  order: 1,
+  startMs: 122000,
+  endMs: 124000,
+  text: '  여기서 뭐 하고 있어?  ',
+};
+const nextLine = {
+  order: 2,
+  startMs: 124000,
+  endMs: 126000,
+  text: 'Just waiting for a friend.',
+};
+
+function id(response: Response): string {
+  const body = response.body as { id?: unknown };
+  if (typeof body.id !== 'string') throw new Error('Expected a content ID.');
+  return body.id;
+}
+
+describe('Content management (e2e)', () => {
+  let replSet: MongoMemoryReplSet | undefined;
+  let app: INestApplication<App> | undefined;
+  let languages: Model<Language>;
+  let categories: Model<Category>;
+  let scenes: Model<Scene>;
+  let dialogues: Model<Dialogue>;
+  let users: Model<User>;
+  let sessions: Model<Session>;
+  let adminToken: string;
+  let learnerToken: string;
+  let adminId: string;
+  let passwordHash: string;
+
+  beforeAll(async () => {
+    replSet = await MongoMemoryReplSet.create({
+      binary: { version: '8.0.18' },
+      replSet: { count: 1, dbName: 'Lingora', storageEngine: 'wiredTiger' },
+    });
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('PORT', '4000');
+    vi.stubEnv('MONGODB_URI', replSet.getUri('Lingora'));
+    vi.stubEnv('CORS_ALLOWED_ORIGINS', origin);
+    vi.stubEnv('SWAGGER_ENABLED', 'true');
+    vi.stubEnv('JWT_ACCESS_SECRET', randomBytes(32).toString('hex'));
+    vi.stubEnv('JWT_ACCESS_TTL_SECONDS', '900');
+    vi.stubEnv('JWT_ISSUER', 'lingora-backend');
+    vi.stubEnv('JWT_AUDIENCE', 'lingora-client');
+    vi.stubEnv('REFRESH_TOKEN_TTL_DAYS', '7');
+
+    const { AppModule } = await import('../src/app.module.js');
+    const module = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = module.createNestApplication<INestApplication<App>>();
+    configureApp(app);
+    await app.init();
+
+    users = app.get(getModelToken(USER_MODEL));
+    sessions = app.get(getModelToken(SESSION_MODEL));
+    languages = app.get(getModelToken(LANGUAGE_MODEL));
+    categories = app.get(getModelToken(CATEGORY_MODEL));
+    scenes = app.get(getModelToken(SCENE_MODEL));
+    dialogues = app.get(getModelToken(DIALOGUE_MODEL));
+    await users.db.asPromise();
+    passwordHash = await hashPassword(password);
+    const admin = await account('admin', UserRole.ADMIN);
+    adminToken = admin.token;
+    adminId = admin.id;
+    learnerToken = (await account('learner', UserRole.USER)).token;
+  }, 120_000);
+
+  beforeEach(async () => {
+    await Promise.all([
+      languages.deleteMany(),
+      categories.deleteMany(),
+      scenes.deleteMany(),
+      dialogues.deleteMany(),
+    ]);
+  });
+
+  afterAll(async () => {
+    try {
+      await app?.close();
+    } finally {
+      await replSet?.stop();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  function api() {
+    if (!app) throw new Error('Expected initialized content API.');
+    return request(app.getHttpServer());
+  }
+
+  function admin(
+    method: 'get' | 'post' | 'patch' | 'put' | 'delete',
+    path: string,
+    token = adminToken,
+  ): HttpTest {
+    return api()
+      [method](`${prefix}/admin${path}`)
+      .auth(token, { type: 'bearer' });
+  }
+
+  async function account(name: string, role: UserRole) {
+    const email = `${name}@example.test`;
+    const user = await users.create({ name, email, role, passwordHash });
+    const response = await api()
+      .post(`${prefix}/auth/login`)
+      .set('Origin', origin)
+      .set(CSRF_HEADER, '1')
+      .send({ email, password })
+      .expect(200);
+    const body = response.body as { accessToken: string };
+    return { id: user._id.toHexString(), token: body.accessToken };
+  }
+
+  async function createLanguage(input: object = languageInput) {
+    return id(await admin('post', '/languages').send(input).expect(201));
+  }
+
+  async function createCategory(input: object = categoryInput) {
+    return id(await admin('post', '/categories').send(input).expect(201));
+  }
+
+  async function references() {
+    const [languageId, categoryId] = await Promise.all([
+      createLanguage(),
+      createCategory(),
+    ]);
+    return { languageId, categoryId };
+  }
+
+  function draftInput(
+    refs: { languageId: string; categoryId: string },
+    changes: object = {},
+  ) {
+    return {
+      title: 'A Conversation at the Cafe',
+      ...refs,
+      level: 'A2',
+      video,
+      rightsConfirmed: true,
+      ...changes,
+    };
+  }
+
+  async function createDraft(
+    refs: { languageId: string; categoryId: string },
+    changes: object = {},
+  ) {
+    return id(
+      await admin('post', '/scenes')
+        .send(draftInput(refs, changes))
+        .expect(201),
+    );
+  }
+
+  function dialoguePath(sceneId: string) {
+    return `/scenes/${sceneId}/dialogues`;
+  }
+
+  function publish(sceneId: string) {
+    return admin('post', `/scenes/${sceneId}/publish`);
+  }
+
+  it('validates language codes and ordered levels, and excludes inactive languages', async () => {
+    const languageId = await createLanguage({ ...languageInput, code: ' EN ' });
+    const found = await api().get(`${prefix}/languages/EN`).expect(200);
+    expect(found.body).toMatchObject({
+      id: languageId,
+      code: 'en',
+      levels: [a1, a2],
+    });
+    await admin('get', `/languages/${languageId}`).expect(200);
+    await admin('post', '/languages').send(languageInput).expect(409);
+    await admin('post', '/languages')
+      .send({
+        ...languageInput,
+        code: 'ko',
+        levels: [a1, { ...a1, code: ' a1 ', sortOrder: 2 }],
+      })
+      .expect(400);
+    await admin('post', '/languages')
+      .send({ ...languageInput, code: 'ko', levels: [a2, a1] })
+      .expect(400);
+    await admin('post', '/languages')
+      .send({ ...languageInput, code: 'ko', levels: [[a1]] })
+      .expect(400);
+    await admin('patch', `/languages/${languageId}`)
+      .send({ code: 'ko' })
+      .expect(400);
+    await admin('patch', `/languages/${languageId}`)
+      .send({ isActive: false })
+      .expect(200);
+    await api().get(`${prefix}/languages`).expect(200, []);
+    await api().get(`${prefix}/languages/en`).expect(404);
+    const list = await admin('get', '/languages')
+      .query({ limit: 1 })
+      .expect(200);
+    expect(list.body).toMatchObject({
+      items: [{ isActive: false }],
+      pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+    });
+  });
+
+  it('protects scene levels while allowing new levels for future content', async () => {
+    const refs = await references();
+    await createDraft(refs);
+    await admin('patch', `/languages/${refs.languageId}`)
+      .send({ levels: [a1] })
+      .expect(409);
+    await admin('patch', `/languages/${refs.languageId}`)
+      .send({
+        levels: [a1, a2, { code: 'B1', label: 'Intermediate', sortOrder: 3 }],
+      })
+      .expect(200);
+  });
+
+  it('serializes level removal with scene creation that references the level', async () => {
+    const refs = await references();
+    const [scene, language] = await Promise.all([
+      admin('post', '/scenes').send(draftInput(refs)),
+      admin('patch', `/languages/${refs.languageId}`).send({ levels: [a1] }),
+    ]);
+    if (scene.status === 201) {
+      expect(language.status).toBe(409);
+    } else {
+      expect([scene.status, language.status]).toEqual([400, 200]);
+      expect(await scenes.countDocuments()).toBe(0);
+    }
+  });
+
+  it('validates category slugs and URLs and uses stable public order', async () => {
+    const hidden = await createCategory({
+      name: 'Hidden',
+      slug: 'hidden',
+      sortOrder: 0,
+    });
+    const first = await createCategory({
+      name: 'Cartoons',
+      slug: ' Cartoons ',
+      sortOrder: 1,
+    });
+    const second = await createCategory({
+      ...categoryInput,
+      sortOrder: 1,
+      imageUrl: 'https://example.test/image.png',
+    });
+    await admin('post', '/categories')
+      .send({ ...categoryInput, slug: ' DAILY-LIFE ' })
+      .expect(409);
+    await admin('post', '/categories')
+      .send({
+        ...categoryInput,
+        slug: 'other',
+        imageUrl: 'javascript:alert(1)',
+      })
+      .expect(400);
+    await admin('patch', `/categories/${second}`)
+      .send({ slug: 'cartoons' })
+      .expect(409);
+    await admin('patch', `/categories/${hidden}`)
+      .send({ isActive: false })
+      .expect(200);
+    await api().get(`${prefix}/categories/hidden`).expect(404);
+    await api().get(`${prefix}/categories/cartoons`).expect(200);
+    const list = await api().get(`${prefix}/categories`).expect(200);
+    expect(list.body).toMatchObject([{ id: first }, { id: second }]);
+    await admin('get', `/categories/${hidden}`).expect(200);
+    const adminList = await admin('get', '/categories')
+      .query({ page: 2, limit: 2 })
+      .expect(200);
+    expect(adminList.body).toMatchObject({
+      items: [{ id: second }],
+      pagination: { page: 2, limit: 2, total: 3, totalPages: 2 },
+    });
+  });
+
+  it('creates drafts with safe server-owned fields and rejects malformed scene data', async () => {
+    const refs = await references();
+    const input = draftInput(refs);
+    const created = await admin('post', '/scenes').send(input).expect(201);
+    expect(created.body).toMatchObject({
+      slug: 'a-conversation-at-the-cafe',
+      status: 'DRAFT',
+      publishedAt: null,
+      durationMs: 40000,
+      createdBy: adminId,
+    });
+    expect(created.body).not.toHaveProperty('revision');
+    await admin('get', '/scenes/not-an-id').expect(400);
+    await admin('get', `/scenes/${new Types.ObjectId().toHexString()}`).expect(
+      404,
+    );
+    await admin('post', '/scenes').send(input).expect(409);
+    await admin('post', '/scenes')
+      .send({ ...input, languageId: new Types.ObjectId().toHexString() })
+      .expect(404);
+    await admin('post', '/scenes')
+      .send({ ...input, categoryId: new Types.ObjectId().toHexString() })
+      .expect(404);
+    await admin('post', '/scenes')
+      .send({ ...input, level: 'B2' })
+      .expect(400);
+    await admin('post', '/scenes')
+      .send({ ...input, video: { ...video, videoId: 'https://example.test' } })
+      .expect(400);
+    await admin('post', '/scenes')
+      .send({ ...input, video: { ...video, endMs: video.startMs } })
+      .expect(400);
+    await admin('post', '/scenes')
+      .send({ ...input, createdBy: refs.languageId, status: 'PUBLISHED' })
+      .expect(400);
+    await admin('post', '/scenes')
+      .send({ ...input, video: { ...video, embedCode: '<iframe>' } })
+      .expect(400);
+    await admin('patch', `/scenes/${id(created)}`)
+      .send({ video: null })
+      .expect(400);
+    await api().get(`${prefix}/scenes/a-conversation-at-the-cafe`).expect(404);
+    const publicList = await api().get(`${prefix}/scenes`).expect(200);
+    expect(publicList.body).toMatchObject({
+      items: [],
+      pagination: { total: 0 },
+    });
+  });
+
+  it('validates dialogue intervals and translations while preserving Hangul and punctuation', async () => {
+    const sceneId = await createDraft(await references());
+    const path = dialoguePath(sceneId);
+    const translations = [
+      { languageCode: ' UZ ', text: 'Bu yerda nima qilyapsan?' },
+    ];
+    const created = await admin('post', path)
+      .send({ ...firstLine, translations })
+      .expect(201);
+    expect(created.body).toMatchObject({
+      text: firstLine.text,
+      translations: [{ ...translations[0], languageCode: 'uz' }],
+    });
+    await admin('get', `/dialogues/${id(created)}`).expect(200);
+    await admin('post', dialoguePath(new Types.ObjectId().toHexString()))
+      .send(firstLine)
+      .expect(404);
+    await admin('post', path)
+      .send({ ...nextLine, order: 1 })
+      .expect(409);
+    await admin('post', path)
+      .send({ ...nextLine, startMs: nextLine.endMs })
+      .expect(400);
+    await admin('post', path)
+      .send({ ...nextLine, endMs: video.endMs + 1 })
+      .expect(400);
+    await admin('post', path)
+      .send({ ...nextLine, startMs: firstLine.endMs - 1 })
+      .expect(409);
+    await admin('post', path)
+      .send({ ...nextLine, text: '  ' })
+      .expect(400);
+    await admin('post', path)
+      .send({
+        ...nextLine,
+        translations: [
+          translations[0],
+          { ...translations[0], languageCode: 'uz' },
+        ],
+      })
+      .expect(400);
+    await admin('post', path)
+      .send({ ...nextLine, translations: [translations] })
+      .expect(400);
+    await admin('patch', `/dialogues/${id(created)}`)
+      .send({ sceneId: new Types.ObjectId().toHexString() })
+      .expect(400);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ video: { ...video, startMs: firstLine.startMs + 1 } })
+      .expect(409);
+    const korean = await createLanguage({
+      ...languageInput,
+      code: 'ko',
+      name: 'Korean',
+      nativeName: '한국어',
+    });
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ languageId: korean })
+      .expect(409);
+    await admin('delete', `/dialogues/${id(created)}`).expect(204);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ languageId: korean })
+      .expect(200);
+  });
+
+  it('reorders existing IDs atomically and rejects incomplete, foreign, repeated and nonchronological IDs', async () => {
+    const refs = await references();
+    const sceneId = await createDraft(refs);
+    const other = await createDraft(refs, { title: 'Other scene' });
+    const path = dialoguePath(sceneId);
+    const early = id(
+      await admin('post', path)
+        .send({ ...firstLine, order: 2 })
+        .expect(201),
+    );
+    const late = id(
+      await admin('post', path)
+        .send({ ...nextLine, order: 1 })
+        .expect(201),
+    );
+    const foreign = id(
+      await admin('post', dialoguePath(other)).send(firstLine).expect(201),
+    );
+
+    await admin('put', `${path}/order`)
+      .send({ dialogueIds: [early] })
+      .expect(400);
+    await admin('put', `${path}/order`)
+      .send({ dialogueIds: [early, early.toUpperCase()] })
+      .expect(400);
+    await admin('put', `${path}/order`)
+      .send({ dialogueIds: [early, foreign] })
+      .expect(400);
+    await admin('put', `${path}/order`)
+      .send({ dialogueIds: [late, early] })
+      .expect(409);
+    const reordered = await admin('put', `${path}/order`)
+      .send({ dialogueIds: [early, late] })
+      .expect(200);
+    expect(reordered.body).toMatchObject([
+      { id: early, order: 1 },
+      { id: late, order: 2 },
+    ]);
+    const listed = await admin('get', path).expect(200);
+    expect(listed.body).toMatchObject({
+      items: [
+        { id: early, order: 1 },
+        { id: late, order: 2 },
+      ],
+    });
+    expect(await dialogues.listIndexes()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: { sceneId: 1, order: 1 },
+          unique: true,
+        }),
+      ]),
+    );
+  });
+
+  it('rolls back temporary orders if the final bulk write fails', async () => {
+    const sceneId = await createDraft(await references());
+    const path = dialoguePath(sceneId);
+    const early = id(
+      await admin('post', path)
+        .send({ ...firstLine, order: 3 })
+        .expect(201),
+    );
+    const late = id(
+      await admin('post', path)
+        .send({ ...nextLine, order: 4 })
+        .expect(201),
+    );
+
+    const bulkWrite = dialogues.bulkWrite.bind(dialogues);
+    const writes = vi
+      .spyOn(dialogues, 'bulkWrite')
+      .mockImplementationOnce((...args) => bulkWrite(...args))
+      .mockRejectedValueOnce(
+        new mongo.MongoServerError({
+          message: 'Synthetic write failure',
+          code: 2,
+        }),
+      );
+    try {
+      await admin('put', `${path}/order`)
+        .send({ dialogueIds: [early, late] })
+        .expect(503, {
+          statusCode: 503,
+          message: 'Database operation unavailable.',
+        });
+      expect(writes).toHaveBeenCalledTimes(2);
+    } finally {
+      writes.mockRestore();
+    }
+    const listed = await admin('get', path).expect(200);
+    expect(listed.body).toMatchObject({
+      items: [
+        { id: early, order: 3 },
+        { id: late, order: 4 },
+      ],
+    });
+  });
+
+  it('requires rights, active references, and contiguous valid dialogues before publication', async () => {
+    const refs = await references();
+    const sceneId = await createDraft(refs, { rightsConfirmed: false });
+    const path = dialoguePath(sceneId);
+    await publish(sceneId).expect(409);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ rightsConfirmed: true })
+      .expect(200);
+    await publish(sceneId).expect(409);
+    const dialogueId = id(
+      await admin('post', path)
+        .send({ ...firstLine, order: 2 })
+        .expect(201),
+    );
+    await publish(sceneId).expect(409);
+    await admin('patch', `/dialogues/${dialogueId}`)
+      .send({ order: 1 })
+      .expect(200);
+    await admin('patch', `/categories/${refs.categoryId}`)
+      .send({ isActive: false })
+      .expect(200);
+    await publish(sceneId).expect(409);
+    await admin('patch', `/categories/${refs.categoryId}`)
+      .send({ isActive: true })
+      .expect(200);
+    await admin('patch', `/languages/${refs.languageId}`)
+      .send({ isActive: false })
+      .expect(200);
+    await publish(sceneId).expect(409);
+    await admin('patch', `/languages/${refs.languageId}`)
+      .send({ isActive: true })
+      .expect(200);
+    await scenes.collection.updateOne(
+      { _id: new Types.ObjectId(sceneId) },
+      { $set: { title: '  ' } },
+    );
+    await publish(sceneId).expect(409);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ title: 'A Conversation at the Cafe' })
+      .expect(200);
+    const published = await publish(sceneId).expect(200);
+    expect(published.body).toMatchObject({
+      status: 'PUBLISHED',
+      publishedAt: expect.any(String),
+    });
+  });
+
+  it('serializes publishing with a dialogue edit that would invalidate publication', async () => {
+    const sceneId = await createDraft(await references());
+    const dialogueId = id(
+      await admin('post', dialoguePath(sceneId)).send(firstLine).expect(201),
+    );
+    const [publication, edit] = await Promise.all([
+      publish(sceneId),
+      admin('patch', `/dialogues/${dialogueId}`).send({ order: 2 }),
+    ]);
+    const scene = await scenes.findById(sceneId).orFail();
+    const line = await dialogues.findById(dialogueId).orFail();
+    if (publication.status === 200) {
+      expect([edit.status, scene.status, line.order]).toEqual([
+        409,
+        'PUBLISHED',
+        1,
+      ]);
+    } else {
+      expect([
+        publication.status,
+        edit.status,
+        scene.status,
+        line.order,
+      ]).toEqual([409, 200, 'DRAFT', 2]);
+    }
+  });
+
+  it('enforces lifecycle transitions, freeze rules and a stable published slug', async () => {
+    const sceneId = await createDraft(await references());
+    const path = dialoguePath(sceneId);
+    const dialogueId = id(
+      await admin('post', path).send(firstLine).expect(201),
+    );
+    const url = `${prefix}/scenes/a-conversation-at-the-cafe`;
+    await admin('post', `/scenes/${sceneId}/restore`).expect(409);
+    await publish(sceneId).expect(200);
+    await publish(sceneId).expect(409);
+    await api().get(url).expect(200);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ title: 'Changed' })
+      .expect(409);
+    await admin('patch', `/dialogues/${dialogueId}`)
+      .send({ text: 'Changed' })
+      .expect(409);
+    await admin('delete', `/dialogues/${dialogueId}`).expect(409);
+    await admin('post', path).send(nextLine).expect(409);
+    await admin('put', `${path}/order`)
+      .send({ dialogueIds: [dialogueId] })
+      .expect(409);
+    await admin('post', `/scenes/${sceneId}/unpublish`).expect(200);
+    await api().get(url).expect(404);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ slug: 'different' })
+      .expect(409);
+    await admin('patch', `/scenes/${sceneId}`)
+      .send({ title: 'Revised title' })
+      .expect(200);
+    await publish(sceneId).expect(200);
+    await admin('post', `/scenes/${sceneId}/archive`).expect(200);
+    await api().get(url).expect(404);
+    await admin('get', `/dialogues/${dialogueId}`).expect(200);
+    await admin('post', `/scenes/${sceneId}/restore`).expect(200);
+    await api().get(url).expect(404);
+    await publish(sceneId).expect(200);
+    await api().get(url).expect(200);
+  });
+
+  it('filters and sorts public scenes, paginates, and exposes only catalog data', async () => {
+    const refs = await references();
+    const korean = await createLanguage({
+      ...languageInput,
+      name: 'Korean',
+      nativeName: '한국어',
+      code: 'ko',
+    });
+    const cartoons = await createCategory({
+      name: 'Cartoons',
+      slug: 'cartoons',
+    });
+    const cafe = await createDraft(refs, {
+      title: 'B Cafe [drafting]',
+      slug: 'b-cafe',
+    });
+    const alpha = await createDraft(
+      { languageId: korean, categoryId: cartoons },
+      { title: 'A Cartoons', slug: 'a-cartoons', level: 'A1' },
+    );
+    const archive = await createDraft(refs, { title: 'Archived Fiction' });
+    await createDraft(refs, { title: 'Draft Fiction' });
+    for (const sceneId of [cafe, alpha, archive]) {
+      await admin('post', dialoguePath(sceneId))
+        .send({
+          ...firstLine,
+          hint: 'Private hint',
+          translations: [{ languageCode: 'ko', text: '비공개' }],
+        })
+        .expect(201);
+      await publish(sceneId).expect(200);
+    }
+    await admin('post', `/scenes/${archive}/archive`).expect(200);
+    const url = `${prefix}/scenes`;
+    const result = await api()
+      .get(url)
+      .query({
+        language: 'EN',
+        category: 'daily-life',
+        level: 'a2',
+        search: '[drafting]',
+        limit: 1,
+      })
+      .expect(200);
+    expect(result.body).toEqual({
+      items: [
+        {
+          id: cafe,
+          title: 'B Cafe [drafting]',
+          slug: 'b-cafe',
+          language: { code: 'en', name: 'English' },
+          category: { slug: 'daily-life', name: 'Everyday Fiction' },
+          level: 'A2',
+          thumbnailUrl: null,
+          durationMs: 40000,
+          dialogueCount: 1,
+        },
+      ],
+      pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+    });
+    const sorted = await api()
+      .get(url)
+      .query({ sort: 'title', limit: 1 })
+      .expect(200);
+    expect(sorted.body).toMatchObject({
+      items: [{ id: alpha }],
+      pagination: { total: 2, totalPages: 2 },
+    });
+    const oldest = await api().get(url).query({ sort: 'oldest' }).expect(200);
+    expect(oldest.body).toMatchObject({ items: [{ id: cafe }, { id: alpha }] });
+    const detail = await api().get(`${url}/b-cafe`).expect(200);
+    expect(detail.body).toMatchObject({
+      video,
+      durationMs: 40000,
+      dialogueCount: 1,
+    });
+    expect(JSON.stringify(detail.body)).not.toMatch(
+      /translations|createdBy|revision|hint|Private|비공개|여기서/,
+    );
+    await api().get(url).query({ limit: 51, sort: 'invalid' }).expect(400);
+    await api().get(url).query({ 'search[$ne]': '' }).expect(400);
+    const adminList = await admin('get', '/scenes')
+      .query({
+        status: 'ARCHIVED',
+        language: 'en',
+        category: 'daily-life',
+        level: 'A2',
+        search: 'Archived',
+      })
+      .expect(200);
+    expect(adminList.body).toMatchObject({
+      items: [{ id: archive }],
+      pagination: { total: 1 },
+    });
+
+    for (const [collection, ref] of [
+      ['categories', refs.categoryId],
+      ['languages', refs.languageId],
+    ]) {
+      await admin('patch', `/${collection}/${ref}`)
+        .send({ isActive: false })
+        .expect(200);
+      await api().get(`${url}/b-cafe`).expect(404);
+      const hidden = await api().get(url).query({ language: 'en' }).expect(200);
+      expect(hidden.body).toMatchObject({
+        items: [],
+        pagination: { total: 0 },
+      });
+      expect((await scenes.findById(cafe).orFail()).status).toBe('PUBLISHED');
+      await admin('patch', `/${collection}/${ref}`)
+        .send({ isActive: true })
+        .expect(200);
+      await api().get(`${url}/b-cafe`).expect(200);
+    }
+  });
+
+  it('requires a current admin role, active user, and active session on all content controllers', async () => {
+    const paths = [
+      '/languages',
+      '/categories',
+      '/scenes',
+      `/scenes/${new Types.ObjectId().toHexString()}/dialogues`,
+    ];
+    for (const path of paths) {
+      await api().get(`${prefix}/admin${path}`).expect(401);
+      await admin('get', path, learnerToken).expect(403);
+    }
+    await admin('get', '/languages').expect(200);
+    const blocked = await account('blocked-admin', UserRole.ADMIN);
+    await users.updateOne(
+      { _id: blocked.id },
+      { $set: { status: UserStatus.BLOCKED } },
+    );
+    await admin('post', '/categories', blocked.token)
+      .send(categoryInput)
+      .expect(401);
+    const revoked = await account('revoked-admin', UserRole.ADMIN);
+    await sessions.updateMany(
+      { userId: revoked.id },
+      { $set: { revokedAt: new Date() } },
+    );
+    await admin('post', '/languages', revoked.token)
+      .send(languageInput)
+      .expect(401);
+  });
+
+  it('seeds only the requested metadata and preserves customized records on repeat runs', async () => {
+    await seedInitialContent(languages.db);
+    expect(await languages.find().sort({ code: 1 }).lean()).toMatchObject([
+      {
+        code: 'en',
+        levels: ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((code) => ({ code })),
+      },
+      {
+        code: 'ko',
+        nativeName: '한국어',
+        levels: [1, 2, 3, 4, 5, 6].map((level) => ({ code: `TOPIK_${level}` })),
+      },
+    ]);
+    expect(await categories.distinct('slug')).toEqual([
+      'cartoons',
+      'daily-life',
+      'k-dramas',
+      'movies',
+    ]);
+    await languages.updateOne(
+      { code: 'en' },
+      { $set: { name: 'Customized English', isActive: false } },
+    );
+    await categories.updateOne(
+      { slug: 'movies' },
+      { $set: { name: 'Customized Movies' } },
+    );
+    const before = await languages.findOne({ code: 'en' }).lean().orFail();
+    await seedInitialContent(languages.db);
+    expect(await languages.countDocuments()).toBe(2);
+    expect(await categories.countDocuments()).toBe(4);
+    expect(await categories.findOne({ slug: 'movies' }).lean()).toMatchObject({
+      name: 'Customized Movies',
+    });
+    expect(await languages.findOne({ code: 'en' }).lean()).toEqual(before);
+    expect(await scenes.countDocuments()).toBe(0);
+    expect(await dialogues.countDocuments()).toBe(0);
+  });
+
+  it('documents public and protected catalog contracts in Swagger', async () => {
+    const response = await api().get('/api/docs-json').expect(200);
+    expect(response.body).toMatchObject({
+      paths: {
+        '/api/v1/languages': { get: expect.any(Object) },
+        '/api/v1/categories': { get: expect.any(Object) },
+        '/api/v1/scenes': {
+          get: {
+            parameters: expect.arrayContaining([
+              {
+                name: 'level',
+                in: 'query',
+                required: false,
+                schema: { type: 'string', example: 'A2' },
+              },
+            ]),
+          },
+        },
+        '/api/v1/admin/scenes/{id}/publish': {
+          post: { security: [{ bearer: [] }] },
+        },
+        '/api/v1/admin/scenes/{sceneId}/dialogues/order': {
+          put: { requestBody: expect.any(Object) },
+        },
+      },
+      components: {
+        schemas: {
+          VideoSourceDto: { properties: { provider: { enum: ['YOUTUBE'] } } },
+          DialogueTranslationDto: {
+            properties: { languageCode: { type: 'string' } },
+          },
+        },
+      },
+    });
+  });
+});

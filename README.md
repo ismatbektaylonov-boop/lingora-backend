@@ -17,6 +17,8 @@ The example uses a local MongoDB instance at `127.0.0.1:27017`. Start your local
 
 For a production build, run `npm run build` and then `NODE_ENV=production npm run start:prod` with the production environment variables supplied by your environment. Store production credentials in your secret manager and keep local credentials in the Git-ignored `.env` file.
 
+The development example includes port `4000` in the CORS allowlist so Swagger can call the local authentication endpoints. In production, replace the development allowlist with the exact HTTPS origins you trust and omit `SWAGGER_ENABLED` to use its disabled default. Use a replica set or another transaction-capable MongoDB cluster for content management.
+
 ## Environment variables
 
 | Variable | Default | Behavior |
@@ -97,6 +99,67 @@ rmdir "$session_dir"
 unset access_token session_dir
 ```
 
+## Content management
+
+Languages, categories, scenes, and dialogues are separate NestJS modules with their own MongoDB collections. Admin controllers use the same active-user, active-session, and current `ADMIN` checks as the existing admin API.
+
+| Collection | Model and relationships |
+| --- | --- |
+| `languages` | Display name, native name, immutable normalized code, active flag, and ordered level definitions. A level has a code, label, and positive sort order. Level codes and sort orders must be distinct within a language, and updates must preserve codes used by any scene. |
+| `categories` | Display name, unique normalized slug, optional description and HTTP(S) image URL, active flag, and non-negative sort order. Public results sort by order and then slug. The API stores image URLs without fetching their contents. |
+| `scenes` | Title, unique slug, optional description and thumbnail, language and category ObjectIds, a level from the selected language, video source, optional source attribution, rights confirmation, lifecycle status, creator User ObjectId, and publication timestamp. |
+| `dialogues` | Scene ObjectId, positive order, original-video start and end times, and original text. Speaker, hint, and translations are optional. A translation contains a language code and text. Translation languages such as Uzbek (`uz`) are independent of the learning-language catalog. |
+
+All four collections have creation and update timestamps. MongoDB enforces unique language codes, category slugs, scene slugs, and dialogue orders within a scene. Scene indexes support publication ordering and language, category, and level filters.
+
+English uses `A1`, `A2`, `B1`, `B2`, `C1`, and `C2`. Korean uses `TOPIK_1` through `TOPIK_6` as content difficulty classifications. TOPIK classifications have no automatic CEFR equivalence. Administrators can add other languages and level definitions through the API.
+
+### Video and publication
+
+Both scene and dialogue timestamps are integer milliseconds measured from the start of the original source video. Scene duration is `endMs - startMs`. Dialogue intervals must fit within the scene's source bounds. Consecutive intervals may share an endpoint. The only supported provider is `YOUTUBE`, and the API stores its identifier and time range. Use video, image, and dialogue content you are authorized to use. An accepted identifier confirms its format only. The administrator's `rightsConfirmed` attestation records their confirmation of usage rights. Availability, embedding permissions, and licensing require independent verification.
+
+1. New scenes start as `DRAFT`. Drafts support metadata and dialogue edits. Remove the existing dialogues before changing the learning language because their original text belongs to the original language. A scene's slug becomes fixed after its first successful publication.
+2. Publishing requires active language and category references, a valid language level and video source, rights confirmation, and at least one valid dialogue. Dialogue order must be chronological, non-overlapping, and contiguous from `1`. Successful publication records `publishedAt` and a public dialogue count.
+3. Unpublishing returns `PUBLISHED` to `DRAFT`. Archiving accepts a draft or published scene and preserves its dialogues. Restoring returns `ARCHIVED` to `DRAFT`, where a separate publish request is required.
+
+Public scene queries require a published scene and active language and category references. Deactivating a reference hides its scenes while preserving their status. Reactivating the references restores visibility for scenes that are still published. Public responses contain safe catalog and playback metadata. Dialogue text, translations, hints, and internal revision fields are available only through the protected content workflow where applicable.
+
+### Content endpoints
+
+All paths below are relative to `/api/v1`. Admin content routes require an `ADMIN` Bearer access token. Invalid requests return `400`, missing resources return `404`, and duplicate keys, incompatible edits, or invalid lifecycle transitions return `409`.
+
+| Resource | Public endpoints | Admin endpoints |
+| --- | --- | --- |
+| Languages | `GET /languages`, `GET /languages/:code` | `GET` and `POST /admin/languages`, `GET` and `PATCH /admin/languages/:id` |
+| Categories | `GET /categories`, `GET /categories/:slug` | `GET` and `POST /admin/categories`, `GET` and `PATCH /admin/categories/:id` |
+| Scenes | `GET /scenes`, `GET /scenes/:slug` | `GET` and `POST /admin/scenes`, `GET` and `PATCH /admin/scenes/:id` |
+| Lifecycle | | `POST /admin/scenes/:id/publish`, `/unpublish`, `/archive`, and `/restore` |
+| Dialogues | | `GET` and `POST /admin/scenes/:sceneId/dialogues`, `GET`, `PATCH`, and `DELETE /admin/dialogues/:id`, `PUT /admin/scenes/:sceneId/dialogues/order` |
+
+Public scene lists accept `language` by code, `category` by slug, `level`, `search` as a case-insensitive literal title substring, `page`, `limit`, and `sort` (`newest`, `oldest`, or `title`). Newest and oldest use publication time. Pages start at `1`, the default public scene limit is `12`, and the maximum is `50`. Admin lists default to `20` and allow up to `100` per page. Admin scene lists also accept `status` plus the language, category, level, and search filters. Paginated content responses use `{ items, pagination: { page, limit, total, totalPages } }`. Public language and category lists return arrays.
+
+### Replica sets and consistency
+
+Use a MongoDB replica set or a transaction-capable sharded cluster for content writes. For local work, point `MONGODB_URI` at a local replica set, for example `mongodb://127.0.0.1:27018/?replicaSet=lingora`. The application continues to select the `Lingora` database. Liveness and the MongoDB ping probe do not establish that the server supports transactions.
+
+Publishing and dialogue mutations acquire a write lock on the same scene document before validating its dialogues. Language level edits share a write lock with scene writes that select a language or level. Dialogue reordering accepts the complete set of IDs in playback order and assigns contiguous positions in one transaction. Temporary order values prevent unique-index collisions and are rolled back if either write fails. The API returns an error when MongoDB cannot perform the transaction. [MongoDB transactions and write conflicts](https://www.mongodb.com/docs/manual/core/transactions-production-consideration/)
+
+### Seed the initial catalog metadata
+
+Point `MONGODB_URI` at your intended development database and run this manually.
+
+```bash
+npm run seed:content
+```
+
+The seed inserts missing English and Korean records and the Movies, Cartoons, K-Dramas, and Daily Life categories. Stable codes and slugs make it safe to rerun. Existing names, levels, settings, and timestamps are preserved. The seed contains metadata only.
+
+### Try the workflow in Swagger
+
+1. With a disposable admin account and local catalog metadata, open `/api/docs`. Use `POST /api/v1/auth/login` with `X-Lingora-CSRF: 1`. The browser sends the local Swagger Origin. Paste the returned access token into the Bearer authorization dialog.
+2. Use the admin language and category lists to get ObjectIds. In `POST /api/v1/admin/scenes`, create a draft such as **A Conversation at the Cafe** with level `A2`, `startMs` of `120000`, and `endMs` of `160000`. The documented `Fictional01` identifier illustrates the expected format only.
+3. Add a fictional line beginning at `122000` and ending at `125500` through the scene's dialogue endpoint. To exercise publishing, use content you are authorized to use, set `rightsConfirmed` through the draft update, and call `/publish`. Check the result with `GET /api/v1/scenes?language=en&category=daily-life&level=A2`.
+
 ## Verification
 
 ```bash
@@ -105,11 +168,14 @@ npm run build
 npm run lint
 npm test
 npm run test:e2e
+npx --yes npm@11 audit --omit=dev
 npx --yes npm@11 audit
 ```
 
-The health HTTP tests use a mocked MongoDB connection. The authentication end-to-end suite starts and stops a disposable loopback MongoDB instance. The first run downloads a test binary unless it is cached. The suites run without Atlas credentials. To verify your own connection, start Lingora and call `GET /api/v1/health/ready`.
+The health HTTP tests use a mocked MongoDB connection. The authentication suite uses a disposable loopback MongoDB instance, and the content suite uses a disposable replica set for publication, concurrency, and rollback tests. The first run downloads a test binary unless it is cached. Tests run without Atlas credentials.
 
 ## Current limitations
 
 Keep public production registration closed until email verification, account recovery, and appropriate deployment security are in place. Profile updates currently support the display name. Avatar management will be added in a later phase.
+
+Phase 3 supports catalog management and playback metadata. Lesson and exercise delivery, answer evaluation, video upload or download, and automated video availability or license checks are outside this phase. Content is retained through archiving and deactivation. Title search is a bounded substring match.
