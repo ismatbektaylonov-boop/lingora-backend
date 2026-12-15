@@ -218,6 +218,177 @@ describe('Content management (e2e)', () => {
     return admin('post', `/scenes/${sceneId}/publish`);
   }
 
+  describe('Published scene lessons', () => {
+    const path = `${prefix}/scenes/listening-at-the-cafe/lesson`;
+    const emptyVersion = '0'.repeat(64);
+
+    function loadLesson() {
+      return api().get(path).auth(learnerToken, { type: 'bearer' });
+    }
+
+    function submit(dialogueId: string, lessonVersion: string, answer: string) {
+      return api()
+        .post(`${path}/answers`)
+        .auth(learnerToken, { type: 'bearer' })
+        .send({ dialogueId, lessonVersion, answer });
+    }
+
+    async function draftLesson(refs: {
+      languageId: string;
+      categoryId: string;
+    }) {
+      const sceneId = await createDraft(refs, {
+        slug: 'listening-at-the-cafe',
+      });
+      const dialogueId = id(
+        await admin('post', dialoguePath(sceneId))
+          .send({
+            ...firstLine,
+            text: "Hello, don't stop!",
+            speaker: 'Mina',
+            hint: 'Listen for a greeting.',
+            translations: [
+              { languageCode: 'ko', text: '안녕, 멈추지 마!' },
+              { languageCode: 'en-us', text: "Hello, don't stop!" },
+            ],
+          })
+          .expect(201),
+      );
+      return { sceneId, dialogueId };
+    }
+
+    it('delivers ordered, answer-free exercises only to signed-in users', async () => {
+      const { sceneId, dialogueId } = await draftLesson(await references());
+      const secondId = id(
+        await admin('post', dialoguePath(sceneId)).send(nextLine).expect(201),
+      );
+      await api().get(path).expect(401);
+      await api()
+        .post(`${path}/answers`)
+        .send({ dialogueId, lessonVersion: emptyVersion, answer: 'hello' })
+        .expect(401);
+      await loadLesson().expect(404);
+      await submit(dialogueId, emptyVersion, 'hello').expect(404);
+
+      await publish(sceneId).expect(200);
+      const response = await loadLesson()
+        .expect(200)
+        .expect('Cache-Control', 'private, no-store');
+      expect(response.body).toMatchObject({
+        scene: {
+          id: sceneId,
+          slug: 'listening-at-the-cafe',
+          video,
+          dialogueCount: 2,
+        },
+        lessonVersion: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      expect(response.body).not.toHaveProperty('scene.revision');
+      expect(response.body).not.toHaveProperty('scene.createdBy');
+      expect(response.body).toHaveProperty('exercises', [
+        {
+          dialogueId,
+          order: 1,
+          startMs: firstLine.startMs,
+          endMs: firstLine.endMs,
+          speaker: 'Mina',
+          hint: 'Listen for a greeting.',
+          translations: [{ languageCode: 'ko', text: '안녕, 멈추지 마!' }],
+        },
+        {
+          dialogueId: secondId,
+          order: 2,
+          startMs: nextLine.startMs,
+          endMs: nextLine.endMs,
+          speaker: null,
+          hint: null,
+          translations: [],
+        },
+      ]);
+      const catalog = await api()
+        .get(`${prefix}/scenes/listening-at-the-cafe`)
+        .expect(200);
+      expect(catalog.body).not.toHaveProperty('exercises');
+      expect(catalog.body).not.toHaveProperty('lessonVersion');
+    });
+
+    it('grades against the matching dialogue and rejects malformed or foreign answers', async () => {
+      const refs = await references();
+      const { sceneId, dialogueId } = await draftLesson(refs);
+      const other = await createDraft(refs, { slug: 'a-different-lesson' });
+      const foreignId = id(
+        await admin('post', dialoguePath(other)).send(firstLine).expect(201),
+      );
+      await publish(sceneId).expect(200);
+      await publish(other).expect(200);
+      const response = await loadLesson().expect(200);
+      const { lessonVersion } = response.body as { lessonVersion: string };
+
+      await submit(dialogueId, lessonVersion, ' HELLO — Don’t stop. ')
+        .expect(200, { dialogueId, correct: true })
+        .expect('Cache-Control', 'private, no-store');
+      await submit(dialogueId, lessonVersion, 'Please stop.').expect(200, {
+        dialogueId,
+        correct: false,
+      });
+      await submit(foreignId, lessonVersion, firstLine.text).expect(404);
+      await submit('invalid', lessonVersion, 'hello').expect(400);
+      await submit(dialogueId, 'invalid', 'hello').expect(400);
+      await submit(dialogueId, lessonVersion, ' ').expect(400);
+    });
+
+    it('rejects old lesson versions after publication changes and hides unavailable scenes', async () => {
+      const refs = await references();
+      const { sceneId, dialogueId } = await draftLesson(refs);
+      await publish(sceneId).expect(200);
+      const first = await loadLesson().expect(200);
+      const original = first.body as { lessonVersion: string };
+
+      await admin('post', `/scenes/${sceneId}/unpublish`).expect(200);
+      await loadLesson().expect(404);
+      await submit(dialogueId, original.lessonVersion, 'hello').expect(404);
+      await admin('patch', `/dialogues/${dialogueId}`)
+        .send({ text: 'It is time to go.' })
+        .expect(200);
+      await publish(sceneId).expect(200);
+      await submit(dialogueId, original.lessonVersion, 'hello').expect(409);
+      const second = await loadLesson().expect(200);
+      const current = second.body as { lessonVersion: string };
+      expect(current.lessonVersion).not.toBe(original.lessonVersion);
+      await submit(
+        dialogueId,
+        current.lessonVersion,
+        'It is time to go.',
+      ).expect(200, { dialogueId, correct: true });
+
+      for (const [collection, ref] of [
+        ['categories', refs.categoryId],
+        ['languages', refs.languageId],
+      ]) {
+        await admin('patch', `/${collection}/${ref}`)
+          .send({ isActive: false })
+          .expect(200);
+        await loadLesson().expect(404);
+        await submit(
+          dialogueId,
+          current.lessonVersion,
+          'It is time to go.',
+        ).expect(404);
+        await admin('patch', `/${collection}/${ref}`)
+          .send({ isActive: true })
+          .expect(200);
+        await loadLesson().expect(200);
+      }
+      await admin('post', `/scenes/${sceneId}/archive`).expect(200);
+      await loadLesson().expect(404);
+      await submit(
+        dialogueId,
+        current.lessonVersion,
+        'It is time to go.',
+      ).expect(404);
+    });
+  });
+
   it('validates language codes and ordered levels, and excludes inactive languages', async () => {
     const languageId = await createLanguage({ ...languageInput, code: ' EN ' });
     const found = await api().get(`${prefix}/languages/EN`).expect(200);
@@ -843,7 +1014,7 @@ describe('Content management (e2e)', () => {
     expect(await dialogues.countDocuments()).toBe(0);
   });
 
-  it('documents public and protected catalog contracts in Swagger', async () => {
+  it('documents catalog and learner lesson contracts in Swagger', async () => {
     const response = await api().get('/api/docs-json').expect(200);
     expect(response.body).toMatchObject({
       paths: {
@@ -867,12 +1038,25 @@ describe('Content management (e2e)', () => {
         '/api/v1/admin/scenes/{sceneId}/dialogues/order': {
           put: { requestBody: expect.any(Object) },
         },
+        '/api/v1/scenes/{slug}/lesson': {
+          get: { security: [{ bearer: [] }] },
+        },
+        '/api/v1/scenes/{slug}/lesson/answers': {
+          post: {
+            security: [{ bearer: [] }],
+            requestBody: expect.any(Object),
+            responses: { '200': expect.any(Object), '409': expect.any(Object) },
+          },
+        },
       },
       components: {
         schemas: {
           VideoSourceDto: { properties: { provider: { enum: ['YOUTUBE'] } } },
           DialogueTranslationDto: {
             properties: { languageCode: { type: 'string' } },
+          },
+          LessonAnswerResultDto: {
+            properties: { correct: { type: 'boolean' } },
           },
         },
       },

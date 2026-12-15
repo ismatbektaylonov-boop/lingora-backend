@@ -9,6 +9,7 @@ import { CategoriesModule } from './modules/categories/categories.module.js';
 import { DialoguesModule } from './modules/dialogues/dialogues.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { LanguagesModule } from './modules/languages/languages.module.js';
+import { LessonsModule } from './modules/lessons/lessons.module.js';
 import { ScenesModule } from './modules/scenes/scenes.module.js';
 
 @Module({
@@ -25,6 +26,7 @@ import { ScenesModule } from './modules/scenes/scenes.module.js';
     CategoriesModule,
     ScenesModule,
     DialoguesModule,
+    LessonsModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: DatabaseExceptionFilter }],
 })

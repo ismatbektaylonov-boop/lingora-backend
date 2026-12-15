@@ -1,0 +1,72 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiConflictResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { SceneSlugParamDto } from '../scenes/dto/scene.dto.js';
+import { AnswerEvaluationService } from './answer-evaluation.service.js';
+import {
+  LessonAnswerResultDto,
+  SubmitLessonAnswerDto,
+} from './dto/lesson-answer.dto.js';
+import { LessonDto } from './dto/lesson.dto.js';
+import { LessonsService } from './lessons.service.js';
+
+@ApiTags('Lessons')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse()
+@ApiNotFoundResponse({ description: 'Lesson or exercise is unavailable.' })
+@ApiBadRequestResponse({
+  description: 'Invalid scene slug or answer submission.',
+})
+@UseGuards(JwtAuthGuard)
+@Controller('scenes/:slug/lesson')
+export class LessonsController {
+  constructor(
+    @Inject(LessonsService) private readonly lessons: LessonsService,
+    @Inject(AnswerEvaluationService)
+    private readonly answers: AnswerEvaluationService,
+  ) {}
+
+  @Get()
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'Load listening exercises for a published scene' })
+  @ApiOkResponse({ type: LessonDto })
+  getLesson(@Param() { slug }: SceneSlugParamDto): Promise<LessonDto> {
+    return this.lessons.getLesson(slug);
+  }
+
+  @Post('answers')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary: 'Check a transcription against its published exercise',
+  })
+  @ApiOkResponse({ type: LessonAnswerResultDto })
+  @ApiConflictResponse({
+    description: 'The lesson changed. Fetch it again before submitting.',
+  })
+  evaluate(
+    @Param() { slug }: SceneSlugParamDto,
+    @Body() input: SubmitLessonAnswerDto,
+  ): Promise<LessonAnswerResultDto> {
+    return this.answers.evaluate(slug, input);
+  }
+}

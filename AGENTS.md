@@ -1,5 +1,11 @@
 # AGENTS.md
 
+## Git workflow
+
+- Before proposing a commit, inspect the staged and unstaged diffs and read the untracked files in each relevant repository. Base the proposed message and scope on all uncommitted changes, including changes that were already present when the task started. If both the backend and frontend have uncommitted changes, propose a separate commit for each.
+- Ask for explicit approval for each proposed commit before staging, committing, or pushing. Approval applies only to the proposed changes and authorizes all three steps. Ask again if the proposed scope changes.
+- Once approved, stage only the approved changes, create the commit with the approved message, and push its branch to `origin`. If only one repository's commit is approved, wait for approval before staging, committing, or pushing changes in the other repository.
+
 ## NestJS
 
 This app's version of NestJS is likely newer than what you know. https://docs.nestjs.com/llms.txt indexes its documentation, with a markdown page per chapter.

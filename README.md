@@ -122,7 +122,7 @@ Both scene and dialogue timestamps are integer milliseconds measured from the st
 2. Publishing requires active language and category references, a valid language level and video source, rights confirmation, and at least one valid dialogue. Dialogue order must be chronological, non-overlapping, and contiguous from `1`. Successful publication records `publishedAt` and a public dialogue count.
 3. Unpublishing returns `PUBLISHED` to `DRAFT`. Archiving accepts a draft or published scene and preserves its dialogues. Restoring returns `ARCHIVED` to `DRAFT`, where a separate publish request is required.
 
-Public scene queries require a published scene and active language and category references. Deactivating a reference hides its scenes while preserving their status. Reactivating the references restores visibility for scenes that are still published. Public responses contain safe catalog and playback metadata. Dialogue text, translations, hints, and internal revision fields are available only through the protected content workflow where applicable.
+Public scene queries require a published scene and active language and category references. Deactivating a reference hides its scenes while preserving their status. Reactivating the references restores visibility for scenes that are still published. Public responses contain catalog and playback metadata. Signed-in learners receive authored hints and eligible translations through the lesson endpoint. The canonical transcript remains in the admin content workflow.
 
 ### Content endpoints
 
@@ -160,6 +160,19 @@ The seed inserts missing English and Korean records and the Movies, Cartoons, K-
 2. Use the admin language and category lists to get ObjectIds. In `POST /api/v1/admin/scenes`, create a draft such as **A Conversation at the Cafe** with level `A2`, `startMs` of `120000`, and `endMs` of `160000`. The documented `Fictional01` identifier illustrates the expected format only.
 3. Add a fictional line beginning at `122000` and ending at `125500` through the scene's dialogue endpoint. To exercise publishing, use content you are authorized to use, set `rightsConfirmed` through the draft update, and call `/publish`. Check the result with `GET /api/v1/scenes?language=en&category=daily-life&level=A2`.
 
+## Learner lessons
+
+The `/api/docs` **Lessons** section describes both routes. Use a Bearer access token from an active session. A lesson is available while its scene is published and its language and category are active.
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/v1/scenes/:slug/lesson` | Returns `scene`, `lessonVersion`, and `exercises` ordered for playback. Each exercise contains its `dialogueId`, order, `startMs`, `endMs`, speaker, hint, and translations outside the target language. Timestamps are relative to the original video, in milliseconds. |
+| `POST /api/v1/scenes/:slug/lesson/answers` | Send `dialogueId`, `lessonVersion` from the GET response, and `answer` as a nonblank string of up to 4,000 characters. Returns `200` with `{ dialogueId, correct }`. |
+
+Play the exercise’s video interval and submit the learner’s transcription. Grading compares it with the current published dialogue using Unicode normalization and case-insensitive exact matching. Apostrophes are ignored, other Unicode punctuation acts as a word separator, and whitespace is collapsed. Diacritics and word boundaries, including Korean word spacing, remain significant. Submissions are stateless and the response keeps the reference answer server-side.
+
+Both routes return `404` if the lesson is unavailable. Answer submission also returns `404` if the dialogue is absent from that scene. If the lesson was republished and the submitted dialogue still exists, a stale `lessonVersion` returns `409`; load the lesson again. Lesson reads use a MongoDB snapshot so availability and exercise data come from the same point in time. Use the transaction-capable database topology described above. [MongoDB snapshot read concern](https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/)
+
 ## Verification
 
 ```bash
@@ -172,10 +185,10 @@ npx --yes npm@11 audit --omit=dev
 npx --yes npm@11 audit
 ```
 
-The health HTTP tests use a mocked MongoDB connection. The authentication suite uses a disposable loopback MongoDB instance, and the content suite uses a disposable replica set for publication, concurrency, and rollback tests. The first run downloads a test binary unless it is cached. Tests run without Atlas credentials.
+The health HTTP tests use a mocked MongoDB connection. The authentication suite uses a disposable loopback MongoDB instance. The content and lesson suite uses a disposable replica set for publication, concurrency, rollback, and answer evaluation tests. The first run downloads a test binary unless it is cached. Tests run without Atlas credentials.
 
 ## Current limitations
 
 Keep public production registration closed until email verification, account recovery, and appropriate deployment security are in place. Profile updates currently support the display name. Avatar management will be added in a later phase.
 
-Phase 3 supports catalog management and playback metadata. Lesson and exercise delivery, answer evaluation, video upload or download, and automated video availability or license checks are outside this phase. Content is retained through archiving and deactivation. Title search is a bounded substring match.
+Lessons support transcription exercises with exact-match grading. Attempt history and learner progress are outside this phase. Content is retained through archiving and deactivation. Title search is a bounded substring match. The backend stores playback metadata and leaves external video availability and license checks to the content administrator.
