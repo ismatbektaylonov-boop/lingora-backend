@@ -6,7 +6,6 @@ import {
   Post,
   Req,
   Res,
-  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -43,6 +42,10 @@ import { CSRF_HEADER, REFRESH_COOKIE } from './auth.constants.js';
 import { CsrfGuard } from './csrf.guard.js';
 import { AccessTokenDto, AuthResponseDto } from './dto/auth-response.dto.js';
 import { LoginDto, RegisterDto } from './dto/credentials.dto.js';
+import {
+  RefreshCookieGuard,
+  requireRefreshCookie,
+} from './refresh-cookie.guard.js';
 
 @ApiTags('Authentication')
 @ApiHeader({
@@ -115,7 +118,7 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(200)
-  @UseGuards(CsrfGuard, ThrottlerGuard)
+  @UseGuards(CsrfGuard, RefreshCookieGuard, ThrottlerGuard)
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @ApiCookieAuth(REFRESH_COOKIE)
   @ApiOperation({
@@ -133,9 +136,7 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AccessTokenDto> {
-    const token: unknown = request.cookies[REFRESH_COOKIE];
-    if (typeof token !== 'string') throw new UnauthorizedException();
-
+    const token = requireRefreshCookie(request);
     const { accessToken, refresh } = await this.auth.refresh(token);
     this.setRefreshCookie(response, refresh);
     return { accessToken };

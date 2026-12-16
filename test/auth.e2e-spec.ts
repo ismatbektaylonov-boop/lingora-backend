@@ -549,11 +549,29 @@ describe('Authentication and authorization (e2e)', () => {
   it.each([
     ['register', 5, 400],
     ['login', 10, 400],
-    ['refresh', 30, 401],
   ] as const)('rate limits %s', async (path, limit, status) => {
     for (let count = 0; count < limit; count++) {
       await authRequest(path).send({}).expect(status);
     }
     await authRequest(path).send({}).expect(429).expect('Retry-After', /\d+/);
+  });
+
+  it('reserves the refresh limit for requests that carry a refresh cookie', async () => {
+    const signedIn = await register();
+
+    for (let count = 0; count < 31; count++) {
+      await authRequest('refresh').expect(401);
+    }
+    await refresh('lingora_refresh=').expect(401);
+
+    const rotated = await refresh(cookieValue(signedIn)).expect(200);
+    const invalidCookie = `lingora_refresh=${randomBytes(32).toString('base64url')}`;
+    for (let count = 0; count < 29; count++) {
+      await refresh(invalidCookie).expect(401);
+    }
+    await refresh(cookieValue(rotated))
+      .expect(429)
+      .expect('Retry-After', /\d+/);
+    await authRequest('refresh').expect(401);
   });
 });
