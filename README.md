@@ -169,9 +169,20 @@ The `/api/docs` **Lessons** section describes both routes. Use a Bearer access t
 | `GET /api/v1/scenes/:slug/lesson` | Returns `scene`, `lessonVersion`, and `exercises` ordered for playback. Each exercise contains its `dialogueId`, order, `startMs`, `endMs`, speaker, hint, and translations outside the target language. Timestamps are relative to the original video, in milliseconds. |
 | `POST /api/v1/scenes/:slug/lesson/answers` | Send `dialogueId`, `lessonVersion` from the GET response, and `answer` as a nonblank string of up to 4,000 characters. Returns `200` with `{ dialogueId, correct }`. |
 
-Play the exercise’s video interval and submit the learner’s transcription. Grading compares it with the current published dialogue using Unicode normalization and case-insensitive exact matching. Apostrophes are ignored, other Unicode punctuation acts as a word separator, and whitespace is collapsed. Diacritics and word boundaries, including Korean word spacing, remain significant. Submissions are stateless and the response keeps the reference answer server-side.
+Play the exercise’s video interval and submit the learner’s transcription. Grading compares it with the current published dialogue using Unicode normalization and case-insensitive exact matching. Apostrophes are ignored, other Unicode punctuation acts as a word separator, and whitespace is collapsed. Diacritics and word boundaries, including Korean word spacing, remain significant. Each accepted submission saves one attempt with the learner, scene, exercise, checked publication revision, result, and timestamp. The submitted and reference transcriptions are excluded from the attempt record. Sending the same request again counts as another attempt.
 
 Both routes return `404` if the lesson is unavailable. Answer submission also returns `404` if the dialogue is absent from that scene. If the lesson was republished and the submitted dialogue still exists, a stale `lessonVersion` returns `409`; load the lesson again. Lesson reads use a MongoDB snapshot so availability and exercise data come from the same point in time. Use the transaction-capable database topology described above. [MongoDB snapshot read concern](https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/)
+
+## Learner progress
+
+Both routes require a Bearer access token and read progress for the signed-in learner.
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/v1/users/me/progress` | Lists visible scenes with attempts on their current publication, most recent attempt first. Accepts `page` and `limit` with a default of 20 and a maximum of 100. |
+| `GET /api/v1/users/me/progress/:slug` | Returns progress for one visible scene, with zero counts if the learner has yet to attempt it. Returns `404` when the scene is unavailable. |
+
+Progress includes total exercises, distinct attempted and correctly answered exercises, total submissions, completion, and the latest attempt time. An exercise counts as correct once the learner answers it correctly on the current publication. Completion requires a correct answer for every exercise. Republishing starts a fresh progress view while preserving earlier attempt records. Deactivating a language or category hides progress until the reference is active again.
 
 ## Verification
 
@@ -191,4 +202,4 @@ The health HTTP tests use a mocked MongoDB connection. The authentication suite 
 
 Keep public production registration closed until email verification, account recovery, and appropriate deployment security are in place. Profile updates currently support the display name. Avatar management will be added in a later phase.
 
-Lessons support transcription exercises with exact-match grading. Attempt history and learner progress are outside this phase. Content is retained through archiving and deactivation. Title search is a bounded substring match. The backend stores playback metadata and leaves external video availability and license checks to the content administrator.
+Lessons support transcription exercises with exact-match grading. Learner-facing progress summarizes attempts for the current publication. Content is retained through archiving and deactivation. Title search is a bounded substring match. The backend stores playback metadata and leaves external video availability and license checks to the content administrator.

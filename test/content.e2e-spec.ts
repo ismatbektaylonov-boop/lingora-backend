@@ -22,6 +22,10 @@ import {
 } from '../src/modules/languages/language.schema.js';
 import { SCENE_MODEL, type Scene } from '../src/modules/scenes/scene.schema.js';
 import {
+  LESSON_ATTEMPT_MODEL,
+  type LessonAttempt,
+} from '../src/modules/lessons/lesson-attempt.schema.js';
+import {
   SESSION_MODEL,
   type Session,
 } from '../src/modules/sessions/session.schema.js';
@@ -78,6 +82,7 @@ describe('Content management (e2e)', () => {
   let categories: Model<Category>;
   let scenes: Model<Scene>;
   let dialogues: Model<Dialogue>;
+  let attempts: Model<LessonAttempt>;
   let users: Model<User>;
   let sessions: Model<Session>;
   let adminToken: string;
@@ -115,6 +120,7 @@ describe('Content management (e2e)', () => {
     categories = app.get(getModelToken(CATEGORY_MODEL));
     scenes = app.get(getModelToken(SCENE_MODEL));
     dialogues = app.get(getModelToken(DIALOGUE_MODEL));
+    attempts = app.get(getModelToken(LESSON_ATTEMPT_MODEL));
     await users.db.asPromise();
     passwordHash = await hashPassword(password);
     const admin = await account('admin', UserRole.ADMIN);
@@ -129,6 +135,7 @@ describe('Content management (e2e)', () => {
       categories.deleteMany(),
       scenes.deleteMany(),
       dialogues.deleteMany(),
+      attempts.deleteMany(),
     ]);
   });
 
@@ -335,6 +342,136 @@ describe('Content management (e2e)', () => {
       await submit('invalid', lessonVersion, 'hello').expect(400);
       await submit(dialogueId, 'invalid', 'hello').expect(400);
       await submit(dialogueId, lessonVersion, ' ').expect(400);
+      const saved = await attempts
+        .find({ sceneId })
+        .sort({ attemptedAt: 1 })
+        .lean();
+      expect(saved.map(({ correct }) => correct)).toEqual([true, false]);
+      for (const attempt of saved) {
+        expect(Object.keys(attempt).sort()).toEqual([
+          '__v',
+          '_id',
+          'attemptedAt',
+          'correct',
+          'dialogueId',
+          'sceneId',
+          'sceneRevision',
+          'userId',
+        ]);
+      }
+    });
+
+    it('counts each submission and each correct exercise separately for the signed-in learner', async () => {
+      const refs = await references();
+      const { sceneId, dialogueId } = await draftLesson(refs);
+      const secondId = id(
+        await admin('post', dialoguePath(sceneId)).send(nextLine).expect(201),
+      );
+      await publish(sceneId).expect(200);
+      const progress = `${prefix}/users/me/progress`;
+      const path = `${progress}/listening-at-the-cafe`;
+      const learner = { type: 'bearer' } as const;
+      await api().get(path).expect(401);
+      const empty = await api()
+        .get(path)
+        .auth(learnerToken, learner)
+        .expect(200);
+      expect(empty.body).toMatchObject({
+        totalExercises: 2,
+        attemptCount: 0,
+        completed: false,
+        lastAttemptAt: null,
+      });
+
+      const { body } = await loadLesson().expect(200);
+      const { lessonVersion } = body as { lessonVersion: string };
+      await Promise.all([
+        submit(dialogueId, lessonVersion, "Hello, don't stop!").expect(200),
+        submit(dialogueId, lessonVersion, 'Wrong answer.').expect(200),
+        submit(secondId, lessonVersion, nextLine.text).expect(200),
+      ]);
+      const stats = {
+        attemptCount: 3,
+        attemptedExercises: 2,
+        correctExercises: 2,
+        completed: true,
+      };
+      const detail = await api()
+        .get(path)
+        .auth(learnerToken, learner)
+        .expect(200)
+        .expect('Cache-Control', 'private, no-store');
+      expect(detail.body).toMatchObject({ scene: { id: sceneId }, ...stats });
+      const page = await api()
+        .get(progress)
+        .query({ limit: 1 })
+        .auth(learnerToken, learner)
+        .expect(200);
+      expect(page.body).toMatchObject({
+        items: [{ scene: { id: sceneId }, ...stats }],
+        pagination: { total: 1 },
+      });
+      const otherScene = await createDraft(refs, {
+        slug: 'second-progress-scene',
+      });
+      const otherDialogue = id(
+        await admin('post', dialoguePath(otherScene))
+          .send(firstLine)
+          .expect(201),
+      );
+      await publish(otherScene).expect(200);
+      const otherLesson = `${prefix}/scenes/second-progress-scene/lesson`;
+      const otherVersion = (
+        await api().get(otherLesson).auth(learnerToken, learner).expect(200)
+      ).body as { lessonVersion: string };
+      await api()
+        .post(`${otherLesson}/answers`)
+        .auth(learnerToken, learner)
+        .send({
+          dialogueId: otherDialogue,
+          lessonVersion: otherVersion.lessonVersion,
+          answer: 'wrong',
+        })
+        .expect(200);
+      const newest = await api()
+        .get(progress)
+        .query({ limit: 1 })
+        .auth(learnerToken, learner)
+        .expect(200);
+      expect(newest.body).toMatchObject({
+        items: [{ scene: { id: otherScene }, attemptCount: 1 }],
+        pagination: { total: 2 },
+      });
+      const older = await api()
+        .get(progress)
+        .query({ limit: 1, page: 2 })
+        .auth(learnerToken, learner)
+        .expect(200);
+      expect(older.body).toMatchObject({
+        items: [{ scene: { id: sceneId }, ...stats }],
+        pagination: { total: 2 },
+      });
+      const otherUser = await api()
+        .get(progress)
+        .auth(adminToken, learner)
+        .expect(200);
+      expect(otherUser.body).toMatchObject({
+        items: [],
+        pagination: { total: 0 },
+      });
+      const otherDetail = await api()
+        .get(path)
+        .auth(adminToken, learner)
+        .expect(200);
+      expect(otherDetail.body).toMatchObject({
+        attemptCount: 0,
+        correctExercises: 0,
+      });
+      await api()
+        .get(progress)
+        .query({ userId: adminId })
+        .auth(learnerToken, learner)
+        .expect(400);
     });
 
     it('rejects old lesson versions after publication changes and hides unavailable scenes', async () => {
@@ -343,6 +480,12 @@ describe('Content management (e2e)', () => {
       await publish(sceneId).expect(200);
       const first = await loadLesson().expect(200);
       const original = first.body as { lessonVersion: string };
+      await submit(
+        dialogueId,
+        original.lessonVersion,
+        "Hello, don't stop!",
+      ).expect(200);
+      const progress = `${prefix}/users/me/progress/listening-at-the-cafe`;
 
       await admin('post', `/scenes/${sceneId}/unpublish`).expect(200);
       await loadLesson().expect(404);
@@ -352,6 +495,15 @@ describe('Content management (e2e)', () => {
         .expect(200);
       await publish(sceneId).expect(200);
       await submit(dialogueId, original.lessonVersion, 'hello').expect(409);
+      const republished = await api()
+        .get(progress)
+        .auth(learnerToken, { type: 'bearer' })
+        .expect(200);
+      expect(republished.body).toMatchObject({
+        attemptCount: 0,
+        completed: false,
+      });
+      expect(await attempts.countDocuments({ sceneId })).toBe(1);
       const second = await loadLesson().expect(200);
       const current = second.body as { lessonVersion: string };
       expect(current.lessonVersion).not.toBe(original.lessonVersion);
@@ -369,6 +521,10 @@ describe('Content management (e2e)', () => {
           .send({ isActive: false })
           .expect(200);
         await loadLesson().expect(404);
+        await api()
+          .get(progress)
+          .auth(learnerToken, { type: 'bearer' })
+          .expect(404);
         await submit(
           dialogueId,
           current.lessonVersion,

@@ -20,6 +20,10 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import {
+  CurrentUser,
+  type AuthenticatedUser,
+} from '../../common/current-user.decorator.js';
 import { SceneSlugParamDto } from '../scenes/dto/scene.dto.js';
 import { AnswerEvaluationService } from './answer-evaluation.service.js';
 import {
@@ -66,7 +70,8 @@ export class LessonsController {
   evaluate(
     @Param() { slug }: SceneSlugParamDto,
     @Body() input: SubmitLessonAnswerDto,
+    @CurrentUser() { userId }: AuthenticatedUser,
   ): Promise<LessonAnswerResultDto> {
-    return this.answers.evaluate(slug, input);
+    return this.answers.evaluate(slug, input, userId);
   }
 }

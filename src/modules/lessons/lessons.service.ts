@@ -78,7 +78,12 @@ export class LessonsService {
   getAnswerKey(
     slug: string,
     dialogueId: string,
-  ): Promise<{ lessonVersion: string; text: string }> {
+  ): Promise<{
+    lessonVersion: string;
+    text: string;
+    sceneId: string;
+    sceneRevision: number;
+  }> {
     return contentTransaction(this.connection, async (session) => {
       const scene = await this.publishedScene(slug, session);
       if (!Types.ObjectId.isValid(dialogueId))
@@ -96,6 +101,8 @@ export class LessonsService {
       return {
         lessonVersion: lessonVersion(scene.id, scene.revision),
         text: dialogue.text,
+        sceneId: scene.id,
+        sceneRevision: scene.revision,
       };
     });
   }

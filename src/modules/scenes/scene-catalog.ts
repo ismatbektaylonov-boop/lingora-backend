@@ -15,7 +15,7 @@ export function titlePattern(search: string): RegExp {
 
 export function activeCatalogReferences(
   filters?: Pick<PublicSceneQueryDto, 'language' | 'category'>,
-): PipelineStage[] {
+): (PipelineStage.Lookup | PipelineStage.Unwind)[] {
   return [
     {
       $lookup: {

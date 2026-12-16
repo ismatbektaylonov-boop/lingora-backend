@@ -20,6 +20,7 @@ describe('Lingora API (e2e)', () => {
       Category: {},
       Scene: {},
       Dialogue: {},
+      LessonAttempt: {},
     },
     asPromise: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),

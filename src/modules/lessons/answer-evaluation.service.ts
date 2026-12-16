@@ -3,6 +3,7 @@ import type {
   LessonAnswerResultDto,
   SubmitLessonAnswerDto,
 } from './dto/lesson-answer.dto.js';
+import { LessonAttemptsService } from './lesson-attempts.service.js';
 import { LessonsService } from './lessons.service.js';
 
 function normalizeAnswer(value: string): string {
@@ -19,11 +20,14 @@ function normalizeAnswer(value: string): string {
 export class AnswerEvaluationService {
   constructor(
     @Inject(LessonsService) private readonly lessons: LessonsService,
+    @Inject(LessonAttemptsService)
+    private readonly attempts: LessonAttemptsService,
   ) {}
 
   async evaluate(
     slug: string,
     input: SubmitLessonAnswerDto,
+    userId: string,
   ): Promise<LessonAnswerResultDto> {
     const key = await this.lessons.getAnswerKey(slug, input.dialogueId);
     if (key.lessonVersion !== input.lessonVersion) {
@@ -32,10 +36,15 @@ export class AnswerEvaluationService {
 
     const answer = normalizeAnswer(input.answer);
     const reference = normalizeAnswer(key.text);
-    return {
+    const correct =
+      answer.length > 0 && reference.length > 0 && answer === reference;
+    await this.attempts.record({
+      userId,
+      sceneId: key.sceneId,
       dialogueId: input.dialogueId,
-      correct:
-        answer.length > 0 && reference.length > 0 && answer === reference,
-    };
+      sceneRevision: key.sceneRevision,
+      correct,
+    });
+    return { dialogueId: input.dialogueId, correct };
   }
 }
