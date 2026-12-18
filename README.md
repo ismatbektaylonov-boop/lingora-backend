@@ -135,6 +135,7 @@ All paths below are relative to `/api/v1`. Admin content routes require an `ADMI
 | Scenes | `GET /scenes`, `GET /scenes/:slug` | `GET` and `POST /admin/scenes`, `GET` and `PATCH /admin/scenes/:id` |
 | Lifecycle | | `POST /admin/scenes/:id/publish`, `/unpublish`, `/archive`, and `/restore` |
 | Dialogues | | `GET` and `POST /admin/scenes/:sceneId/dialogues`, `GET`, `PATCH`, and `DELETE /admin/dialogues/:id`, `PUT /admin/scenes/:sceneId/dialogues/order` |
+| Transcript import | | `PUT /admin/scenes/:id/transcript` |
 
 Public scene lists accept `language` by code, `category` by slug, `level`, `search` as a case-insensitive literal title substring, `page`, `limit`, and `sort` (`newest`, `oldest`, or `title`). Newest and oldest use publication time. Pages start at `1`, the default public scene limit is `12`, and the maximum is `50`. Admin lists default to `20` and allow up to `100` per page. Admin scene lists also accept `status` plus the language, category, level, and search filters. Paginated content responses use `{ items, pagination: { page, limit, total, totalPages } }`. Public language and category lists return arrays.
 
@@ -143,6 +144,25 @@ Public scene lists accept `language` by code, `category` by slug, `level`, `sear
 Use a MongoDB replica set or a transaction-capable sharded cluster for content writes. For local work, point `MONGODB_URI` at a local replica set, for example `mongodb://127.0.0.1:27018/?replicaSet=lingora`. The application continues to select the `Lingora` database. Liveness and the MongoDB ping probe do not establish that the server supports transactions.
 
 Publishing and dialogue mutations acquire a write lock on the same scene document before validating its dialogues. Language level edits share a write lock with scene writes that select a language or level. Dialogue reordering accepts the complete set of IDs in playback order and assigns contiguous positions in one transaction. Temporary order values prevent unique-index collisions and are rolled back if either write fails. The API returns an error when MongoDB cannot perform the transaction. [MongoDB transactions and write conflicts](https://www.mongodb.com/docs/manual/core/transactions-production-consideration/)
+
+In the scene editor, **Import transcript** accepts a JSON file containing the scene’s YouTube `videoId` and a `cues` array. Each cue becomes one exercise and uses absolute source milliseconds. Prepare and verify the speech boundaries, wording, speaker, and translations from an authorized transcript before importing. An optional `description` updates the scene summary.
+
+```json
+{
+  "videoId": "Fictional01",
+  "cues": [
+    {
+      "startMs": 122000,
+      "endMs": 124000,
+      "speaker": "Mina",
+      "text": "Hello there.",
+      "translations": [{ "languageCode": "ko", "text": "안녕하세요." }]
+    }
+  ]
+}
+```
+
+Include each existing dialogue with its original text and timestamps. The import keeps those exercises and their attempt history, orders all cues by playback time, and expands the scene’s video range as needed. A published scene stays published, and its progress total updates with the import. An overlapping cue or a missing existing exercise rejects the entire import.
 
 ### Seed the initial catalog metadata
 

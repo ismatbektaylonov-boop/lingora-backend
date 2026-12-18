@@ -20,9 +20,17 @@ import { contentTransaction } from '../../database/content-transaction.js';
 import { withDuplicateKeyConflict } from '../../database/duplicate-key.js';
 import { ensureIndexes } from '../../database/ensure-indexes.js';
 import { CategoriesService } from '../categories/categories.service.js';
-import { validatePublishableDialogues } from '../dialogues/dialogue-validation.js';
+import {
+  assertChronological,
+  validateDialogue,
+  validatePublishableDialogues,
+} from '../dialogues/dialogue-validation.js';
 import { DIALOGUE_MODEL, type Dialogue } from '../dialogues/dialogue.schema.js';
 import { LanguagesService } from '../languages/languages.service.js';
+import type {
+  ImportSceneTranscriptDto,
+  SceneTranscriptResultDto,
+} from './dto/scene-transcript.dto.js';
 import {
   AdminSceneDto,
   type AdminSceneQueryDto,
@@ -40,6 +48,10 @@ import {
 } from './scene-catalog.js';
 import { SCENE_MODEL, SceneStatus, type Scene } from './scene.schema.js';
 import { slugFromTitle, validateVideoSource } from './video-source.js';
+
+function transcriptCueKey(cue: Pick<Dialogue, 'startMs' | 'endMs' | 'text'>) {
+  return `${cue.startMs}:${cue.endMs}:${cue.text}`;
+}
 
 @Injectable()
 export class ScenesService {
@@ -312,6 +324,133 @@ export class ScenesService {
 
   restore(id: string): Promise<AdminSceneDto> {
     return this.transition(id, [SceneStatus.ARCHIVED], SceneStatus.DRAFT);
+  }
+
+  async importTranscript(
+    id: string,
+    { videoId, description, cues }: ImportSceneTranscriptDto,
+  ): Promise<SceneTranscriptResultDto> {
+    await ensureIndexes(this.dialogues);
+    return contentTransaction(this.connection, async (session) => {
+      const scene = await this.scenes
+        .findById(id)
+        .session(session)
+        .lean()
+        .exec();
+      if (!scene) throw new NotFoundException('Scene not found.');
+      if (scene.status === SceneStatus.ARCHIVED || !scene.rightsConfirmed) {
+        throw new ConflictException(
+          'Transcript import requires an active scene with confirmed rights.',
+        );
+      }
+      if (videoId !== scene.video.videoId) {
+        throw new ConflictException(
+          'The transcript belongs to a different video.',
+        );
+      }
+      const current = await this.dialogues
+        .find({ sceneId: scene._id })
+        .session(session)
+        .lean()
+        .exec();
+      const ordered = [...cues].sort(
+        (left, right) => left.startMs - right.startMs,
+      );
+      const video = {
+        ...scene.video,
+        startMs: Math.min(scene.video.startMs, ordered[0].startMs),
+        endMs: Math.max(scene.video.endMs, ordered[ordered.length - 1].endMs),
+      };
+      validateVideoSource(video);
+      const rows = ordered.map((cue, index) => ({
+        startMs: cue.startMs,
+        endMs: cue.endMs,
+        text: cue.text,
+        speaker: cue.speaker,
+        hint: cue.hint,
+        sceneId: scene._id,
+        order: index + 1,
+        translations: cue.translations ?? [],
+      }));
+      for (const row of rows) validateDialogue(row, video);
+      assertChronological(rows);
+      const targetKeys = new Set(rows.map(transcriptCueKey));
+      if (current.some((cue) => !targetKeys.has(transcriptCueKey(cue)))) {
+        throw new ConflictException(
+          'Include all existing dialogues with their original text and timestamps.',
+        );
+      }
+
+      const existing = new Map(
+        current.map((row) => [transcriptCueKey(row), row]),
+      );
+      const additions = rows.filter(
+        (row) => !existing.has(transcriptCueKey(row)),
+      );
+      const moves = rows.flatMap(({ order, ...cue }) => {
+        const row = existing.get(transcriptCueKey(cue));
+        return row && row.order !== order ? [{ id: row._id, order }] : [];
+      });
+      if (
+        !additions.length &&
+        !moves.length &&
+        (description === undefined || description === scene.description)
+      ) {
+        return {
+          dialogueCount: rows.length,
+          added: 0,
+          scene: AdminSceneDto.from(scene),
+        };
+      }
+
+      // Lock the same scene document as manual edits and lifecycle transitions.
+      // Existing exercise IDs and the progress revision survive additive imports.
+      const updated = await this.scenes
+        .findByIdAndUpdate(
+          scene._id,
+          {
+            $set: {
+              video,
+              ...(description !== undefined && { description }),
+              ...(scene.status === SceneStatus.PUBLISHED && {
+                publishedDialogueCount: rows.length,
+              }),
+            },
+            ...(scene.status === SceneStatus.DRAFT && {
+              $inc: { revision: 1 },
+            }),
+          },
+          { session, returnDocument: 'after' },
+        )
+        .lean()
+        .orFail()
+        .exec();
+      if (moves.length) {
+        await this.dialogues.bulkWrite(
+          moves.map(({ id, order }) => ({
+            updateOne: {
+              filter: { _id: id },
+              update: { $set: { order: -order } },
+              timestamps: false,
+            },
+          })),
+          { session },
+        );
+        await this.dialogues.bulkWrite(
+          moves.map(({ id, order }) => ({
+            updateOne: { filter: { _id: id }, update: { $set: { order } } },
+          })),
+          { session },
+        );
+      }
+      if (additions.length)
+        await this.dialogues.insertMany(additions, { session });
+      return {
+        dialogueCount: rows.length,
+        added: additions.length,
+        scene: AdminSceneDto.from(updated),
+      };
+    });
   }
 
   withDraft<T>(

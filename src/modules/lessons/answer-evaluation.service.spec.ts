@@ -83,6 +83,26 @@ describe('AnswerEvaluationService', () => {
     ).resolves.toEqual({ dialogueId, correct: true });
   });
 
+  it('reports the matching grapheme prefix of the submission when requested', async () => {
+    getAnswerKey.mockResolvedValue({
+      lessonVersion,
+      sceneId,
+      sceneRevision,
+      text: '안녕 👩‍💻 세계',
+    });
+    await expect(
+      service.evaluate(
+        'scene',
+        { ...input('안녕 👩‍💻 바다!'), characterFeedback: true },
+        userId,
+      ),
+    ).resolves.toEqual({
+      dialogueId,
+      correct: false,
+      characterFeedback: { checkedAnswer: '안녕 👩‍💻 바다', matchedPrefix: 5 },
+    });
+  });
+
   it('never accepts an empty normalized answer or key', async () => {
     getAnswerKey.mockResolvedValue({
       lessonVersion,
@@ -169,6 +189,8 @@ describe('SubmitLessonAnswerDto', () => {
       { answer: 'x'.repeat(4001) },
       { lessonVersion: 'A'.repeat(64) },
       { lessonVersion: 'a'.repeat(63) },
+      { characterFeedback: 'true' },
+      { characterFeedback: null },
     ]) {
       expect(
         (

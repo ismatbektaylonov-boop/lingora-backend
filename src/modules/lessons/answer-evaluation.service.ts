@@ -1,20 +1,13 @@
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type {
   LessonAnswerResultDto,
+  LessonCharacterFeedbackDto,
+  PreviewLessonAnswerDto,
   SubmitLessonAnswerDto,
 } from './dto/lesson-answer.dto.js';
+import { countMatchingPrefix, normalizeAnswer } from './answer-text.js';
 import { LessonAttemptsService } from './lesson-attempts.service.js';
 import { LessonsService } from './lessons.service.js';
-
-function normalizeAnswer(value: string): string {
-  return value
-    .normalize('NFC')
-    .toLowerCase()
-    .replace(/['\u2018\u2019\u02bc\uff07]/gu, '')
-    .replace(/\p{P}+/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
-}
 
 @Injectable()
 export class AnswerEvaluationService {
@@ -24,18 +17,23 @@ export class AnswerEvaluationService {
     private readonly attempts: LessonAttemptsService,
   ) {}
 
+  async preview(
+    slug: string,
+    input: PreviewLessonAnswerDto,
+  ): Promise<LessonCharacterFeedbackDto> {
+    const { answer, reference } = await this.readAnswer(slug, input);
+    return {
+      checkedAnswer: answer,
+      matchedPrefix: countMatchingPrefix(answer, reference),
+    };
+  }
+
   async evaluate(
     slug: string,
     input: SubmitLessonAnswerDto,
     userId: string,
   ): Promise<LessonAnswerResultDto> {
-    const key = await this.lessons.getAnswerKey(slug, input.dialogueId);
-    if (key.lessonVersion !== input.lessonVersion) {
-      throw new ConflictException('Lesson version is no longer current');
-    }
-
-    const answer = normalizeAnswer(input.answer);
-    const reference = normalizeAnswer(key.text);
+    const { key, answer, reference } = await this.readAnswer(slug, input);
     const correct =
       answer.length > 0 && reference.length > 0 && answer === reference;
     await this.attempts.record({
@@ -45,6 +43,26 @@ export class AnswerEvaluationService {
       sceneRevision: key.sceneRevision,
       correct,
     });
-    return { dialogueId: input.dialogueId, correct };
+    return {
+      dialogueId: input.dialogueId,
+      correct,
+      ...(input.characterFeedback && {
+        characterFeedback: {
+          checkedAnswer: answer,
+          matchedPrefix: countMatchingPrefix(answer, reference),
+        },
+      }),
+    };
+  }
+
+  private async readAnswer(slug: string, input: PreviewLessonAnswerDto) {
+    const key = await this.lessons.getAnswerKey(slug, input.dialogueId);
+    if (key.lessonVersion !== input.lessonVersion) {
+      throw new ConflictException('Lesson version is no longer current');
+    }
+
+    const answer = normalizeAnswer(input.answer);
+    const reference = normalizeAnswer(key.text);
+    return { key, answer, reference };
   }
 }

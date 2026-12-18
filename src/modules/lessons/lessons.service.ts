@@ -19,12 +19,19 @@ import {
   SceneStatus,
   type Scene,
 } from '../scenes/scene.schema.js';
+import { answerPattern } from './answer-text.js';
 import type { LessonDto } from './dto/lesson.dto.js';
 
 type PublishedScene = PublicSceneDetailDto & { revision: number };
 
-function lessonVersion(id: string, revision: number): string {
-  return createHash('sha256').update(`${id}:${revision}`).digest('hex');
+function lessonVersion(
+  id: string,
+  revision: number,
+  dialogueCount: number,
+): string {
+  return createHash('sha256')
+    .update(`${id}:${revision}:${dialogueCount}`)
+    .digest('hex');
 }
 
 @Injectable()
@@ -46,6 +53,7 @@ export class LessonsService {
           startMs: 1,
           endMs: 1,
           speaker: 1,
+          text: 1,
           hint: 1,
           translations: 1,
         })
@@ -56,7 +64,7 @@ export class LessonsService {
       const target = scene.language.code.toLowerCase().split('-')[0];
       return {
         scene,
-        lessonVersion: lessonVersion(scene.id, revision),
+        lessonVersion: lessonVersion(scene.id, revision, scene.dialogueCount),
         exercises: rows.map((row) => ({
           dialogueId: row._id.toHexString(),
           order: row.order,
@@ -64,6 +72,7 @@ export class LessonsService {
           endMs: row.endMs,
           speaker: row.speaker,
           hint: row.hint,
+          answerPattern: answerPattern(row.text),
           translations: row.translations
             .filter(
               ({ languageCode }) =>
@@ -99,7 +108,11 @@ export class LessonsService {
         .exec();
       if (!dialogue) throw new NotFoundException('Dialogue not found.');
       return {
-        lessonVersion: lessonVersion(scene.id, scene.revision),
+        lessonVersion: lessonVersion(
+          scene.id,
+          scene.revision,
+          scene.dialogueCount,
+        ),
         text: dialogue.text,
         sceneId: scene.id,
         sceneRevision: scene.revision,

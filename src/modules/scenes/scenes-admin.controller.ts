@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import {
@@ -28,6 +29,10 @@ import {
   UpdateSceneDto,
 } from './dto/scene.dto.js';
 import { ScenesService } from './scenes.service.js';
+import {
+  ImportSceneTranscriptDto,
+  SceneTranscriptResultDto,
+} from './dto/scene-transcript.dto.js';
 
 @AdminContent('Admin Scenes')
 @Controller('admin/scenes')
@@ -65,6 +70,18 @@ export class ScenesAdminController {
     @Body() input: UpdateSceneDto,
   ): Promise<AdminSceneDto> {
     return this.scenes.update(id, input);
+  }
+
+  @Put(':id/transcript')
+  @ApiOperation({
+    summary: 'Extend a scene with an authorized timed transcript',
+  })
+  @ApiOkResponse({ type: SceneTranscriptResultDto })
+  importTranscript(
+    @Param() { id }: ContentIdDto,
+    @Body() input: ImportSceneTranscriptDto,
+  ): Promise<SceneTranscriptResultDto> {
+    return this.scenes.importTranscript(id, input);
   }
 
   @Post(':id/publish')

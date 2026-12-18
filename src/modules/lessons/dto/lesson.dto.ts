@@ -6,6 +6,11 @@ export class LessonTranslationDto {
   @ApiProperty({ type: String }) text: string;
 }
 
+export class LessonAnswerWordDto {
+  @ApiProperty({ type: Number }) length: number;
+  @ApiProperty({ type: String }) firstLetter: string;
+}
+
 export class LessonExerciseDto {
   @ApiProperty({ type: String }) dialogueId: string;
   @ApiProperty({ type: Number }) order: number;
@@ -23,6 +28,8 @@ export class LessonExerciseDto {
   @ApiProperty({ type: String, nullable: true }) hint: string | null;
   @ApiProperty({ type: [LessonTranslationDto] })
   translations: LessonTranslationDto[];
+  @ApiProperty({ type: [LessonAnswerWordDto] })
+  answerPattern: LessonAnswerWordDto[];
 }
 
 export class LessonDto {

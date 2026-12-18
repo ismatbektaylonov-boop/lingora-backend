@@ -1,7 +1,14 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsMongoId, IsString, Matches, MaxLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsBoolean,
+  IsMongoId,
+  IsString,
+  Matches,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
 
-export class SubmitLessonAnswerDto {
+export class PreviewLessonAnswerDto {
   @ApiProperty({ type: String })
   @IsMongoId()
   dialogueId: string;
@@ -18,7 +25,27 @@ export class SubmitLessonAnswerDto {
   lessonVersion: string;
 }
 
+export class SubmitLessonAnswerDto extends PreviewLessonAnswerDto {
+  @ApiPropertyOptional({ type: Boolean })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsBoolean()
+  characterFeedback?: boolean;
+}
+
+export class LessonCharacterFeedbackDto {
+  @ApiProperty({ type: String, description: 'The normalized submitted answer' })
+  checkedAnswer: string;
+
+  @ApiProperty({
+    type: Number,
+    description: 'Number of matching graphemes before the first difference',
+  })
+  matchedPrefix: number;
+}
+
 export class LessonAnswerResultDto {
   @ApiProperty({ type: String }) dialogueId: string;
   @ApiProperty({ type: Boolean }) correct: boolean;
+  @ApiPropertyOptional({ type: LessonCharacterFeedbackDto })
+  characterFeedback?: LessonCharacterFeedbackDto;
 }

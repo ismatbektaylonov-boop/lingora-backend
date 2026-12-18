@@ -300,6 +300,11 @@ describe('Content management (e2e)', () => {
           endMs: firstLine.endMs,
           speaker: 'Mina',
           hint: 'Listen for a greeting.',
+          answerPattern: [
+            { length: 5, firstLetter: 'h' },
+            { length: 4, firstLetter: 'd' },
+            { length: 4, firstLetter: 's' },
+          ],
           translations: [{ languageCode: 'ko', text: '안녕, 멈추지 마!' }],
         },
         {
@@ -309,6 +314,13 @@ describe('Content management (e2e)', () => {
           endMs: nextLine.endMs,
           speaker: null,
           hint: null,
+          answerPattern: [
+            { length: 4, firstLetter: 'j' },
+            { length: 7, firstLetter: 'w' },
+            { length: 3, firstLetter: 'f' },
+            { length: 1, firstLetter: 'a' },
+            { length: 6, firstLetter: 'f' },
+          ],
           translations: [],
         },
       ]);
@@ -330,6 +342,21 @@ describe('Content management (e2e)', () => {
       await publish(other).expect(200);
       const response = await loadLesson().expect(200);
       const { lessonVersion } = response.body as { lessonVersion: string };
+
+      const preview = { dialogueId, lessonVersion, answer: 'Hello, does' };
+      await api().post(`${path}/answers/preview`).send(preview).expect(401);
+      await api()
+        .post(`${path}/answers/preview`)
+        .auth(learnerToken, { type: 'bearer' })
+        .send(preview)
+        .expect(200, { checkedAnswer: 'hello does', matchedPrefix: 8 })
+        .expect('Cache-Control', 'private, no-store');
+      await api()
+        .post(`${path}/answers/preview`)
+        .auth(learnerToken, { type: 'bearer' })
+        .send({ ...preview, lessonVersion: emptyVersion })
+        .expect(409);
+      expect(await attempts.countDocuments({ sceneId })).toBe(0);
 
       await submit(dialogueId, lessonVersion, ' HELLO — Don’t stop. ')
         .expect(200, { dialogueId, correct: true })
@@ -359,6 +386,85 @@ describe('Content management (e2e)', () => {
           'userId',
         ]);
       }
+    });
+
+    it('extends a live transcript across admin pages without losing earlier correct answers', async () => {
+      const { sceneId, dialogueId } = await draftLesson(await references());
+      await publish(sceneId).expect(200);
+      const version = (await loadLesson().expect(200)).body as {
+        lessonVersion: string;
+      };
+      await submit(
+        dialogueId,
+        version.lessonVersion,
+        "Hello, don't stop!",
+      ).expect(200);
+
+      const importPath = `/scenes/${sceneId}/transcript`;
+      const existing = {
+        startMs: firstLine.startMs,
+        endMs: firstLine.endMs,
+        text: "Hello, don't stop!",
+      };
+      const added = Array.from({ length: 105 }, (_, index) => ({
+        startMs: index * 1000,
+        endMs: index * 1000 + 900,
+        speaker: 'Alex',
+        text: `Sentence ${index + 1}.`,
+        translations: [{ languageCode: 'ko', text: '문장' }],
+      }));
+      const transcript = { videoId: video.videoId, cues: [existing, ...added] };
+      await admin('put', importPath, learnerToken).send(transcript).expect(403);
+      await admin('put', importPath)
+        .send({ ...transcript, cues: added })
+        .expect(409);
+      await admin('put', importPath)
+        .send({ ...transcript, cues: [existing, ...added, added[0]] })
+        .expect(409);
+      expect((await loadLesson().expect(200)).body).toHaveProperty(
+        'lessonVersion',
+        version.lessonVersion,
+      );
+
+      const imported = await admin('put', importPath)
+        .send(transcript)
+        .expect(200);
+      expect(imported.body).toMatchObject({
+        added: 105,
+        dialogueCount: 106,
+        scene: { status: 'PUBLISHED', video: { startMs: 0 } },
+      });
+      const repeated = await admin('put', importPath)
+        .send(transcript)
+        .expect(200);
+      expect(repeated.body).toMatchObject({ added: 0, dialogueCount: 106 });
+      const lesson = await loadLesson().expect(200);
+      expect(lesson.body).toHaveProperty('scene.dialogueCount', 106);
+      expect(lesson.body).toHaveProperty('exercises.length', 106);
+      expect(lesson.body).toHaveProperty('exercises.0.speaker', 'Alex');
+      expect(lesson.body).toHaveProperty(
+        'exercises.105.dialogueId',
+        dialogueId,
+      );
+      await submit(
+        dialogueId,
+        version.lessonVersion,
+        "Hello, don't stop!",
+      ).expect(409);
+      const saved = await api()
+        .get(`${prefix}/users/me/progress/listening-at-the-cafe`)
+        .auth(learnerToken, { type: 'bearer' })
+        .expect(200);
+      expect(saved.body).toMatchObject({
+        totalExercises: 106,
+        correctExercises: 1,
+        attemptCount: 1,
+        completed: false,
+      });
+      const page = await admin('get', dialoguePath(sceneId))
+        .query({ page: 2, limit: 100 })
+        .expect(200);
+      expect(page.body).toHaveProperty('items.length', 6);
     });
 
     it('counts each submission and each correct exercise separately for the signed-in learner', async () => {
@@ -1038,7 +1144,7 @@ describe('Content management (e2e)', () => {
           language: { code: 'en', name: 'English' },
           category: { slug: 'daily-life', name: 'Everyday Fiction' },
           level: 'A2',
-          thumbnailUrl: null,
+          thumbnailUrl: `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
           durationMs: 40000,
           dialogueCount: 1,
         },

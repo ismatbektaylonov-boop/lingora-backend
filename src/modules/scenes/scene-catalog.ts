@@ -66,7 +66,18 @@ export function catalogProjection(detail = false): PipelineStage.Project {
       language: 1,
       category: 1,
       level: 1,
-      thumbnailUrl: 1,
+      thumbnailUrl: {
+        $ifNull: [
+          '$thumbnailUrl',
+          {
+            $concat: [
+              'https://i.ytimg.com/vi/',
+              '$video.videoId',
+              '/hqdefault.jpg',
+            ],
+          },
+        ],
+      },
       durationMs: { $subtract: ['$video.endMs', '$video.startMs'] },
       dialogueCount: '$publishedDialogueCount',
       ...(detail && {
